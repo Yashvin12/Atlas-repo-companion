@@ -1,25 +1,12 @@
 {
   "$schema": "https://opencode.ai/config.json",
 
-  // Team-shared Atlas defaults. Personal keys and model overrides belong
-  // in ~/.config/opencode/opencode.jsonc, never here.
 
-  // Confirm these IDs exist on your provider; one-line change each.
-  // (If the team prefers personal globals, delete these two lines.)
-  "model": "anthropic/claude-sonnet-4-6",
-  "small_model": "anthropic/claude-haiku-4-5",
-
-  // Always inject the working agreement + ubiquitous language.
-  // (Root AGENTS.md auto-loads anyway; listed here to be explicit.)
   "instructions": ["AGENTS.md", "GLOSSARY.md"],
 
-  // Sessions upload only on demand (uni project, public repo).
   "share": "manual",
-  // Never surprise-update the tool mid-demo week.
   "autoupdate": "notify",
 
-  // Review bar from AGENTS.md as a callable subagent: spec fit first,
-  // verdict ends APPROVE / APPROVE-WITH-NITS / BLOCK. Read-only by design.
   "agent": {
     "reviewer": {
       "description": "Read-only reviewer for Atlas branches and specs. Use when asked to review code, a PR, or work since a commit or branch. Checks spec fit first, then security, errors, naming, tests; verdict ends APPROVE / APPROVE-WITH-NITS / BLOCK.",
@@ -31,9 +18,6 @@
     }
   },
 
-  // Placeholder for `atlas serve` (ADR-0005/0009: read-only stdio MCP,
-  // 5 tools, no keys, no network). Flip "enabled" to true once
-  // `python -m atlas serve` lands; no other line needs to change.
   "mcp": {
     "atlas": {
       "type": "local",
@@ -43,9 +27,6 @@
     }
   },
 
-  // Agents implement tickets freely, but destructive or repo-external
-  // actions ask first. No secrets here: provider keys come from the
-  // environment (e.g. ANTHROPIC_API_KEY in your shell profile).
   "permission": {
     "edit": "allow",
     "bash": {
