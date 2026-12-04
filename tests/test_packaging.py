@@ -1,17 +1,18 @@
 """Packaging guards: the single Atlas version line must not drift.
 
-These tests read the checked-in configuration rather than importing internals.
+These tests read the checked-in configuration rather than importing internals,
+except where the installed console script itself is under test.
 """
 
 from __future__ import annotations
 
 import re
 import tomllib
-from pathlib import Path
+from importlib import metadata
 
-ROOT = Path(__file__).resolve().parents[1]
+import atlas.cli
 
-EXPECTED_VERSION = "0.1.0"
+from tests.support import EXPECTED_VERSION, ROOT
 
 GRAMMARS = {
     "tree-sitter": ("0.27.0", "v0.27.0", "6070dbfefd326bd735e5683eb128cc1b57dad0c0"),
@@ -51,6 +52,10 @@ def _grammars_lock() -> dict[str, tuple[str, str, str]]:
     return rows
 
 
+def _grammar_arg_names() -> list[str]:
+    return [f"{package.upper().replace('-', '_')}_SHA" for package in GRAMMARS]
+
+
 def _dockerfile() -> str:
     return (ROOT / "Dockerfile").read_text(encoding="utf-8")
 
@@ -79,7 +84,7 @@ def test_pyproject_declares_the_single_version_package():
 
     assert project["name"] == "atlas"
     assert project["dynamic"] == ["version"]
-    assert project["requires-python"] == ">=3.11"
+    assert project["requires-python"] == ">=3.13,<3.14"
     assert project["scripts"]["atlas"] == "atlas.cli:main"
     assert pyproject["tool"]["hatch"]["version"]["path"] == "atlas/__init__.py"
 
@@ -88,6 +93,22 @@ def test_pyproject_declares_the_single_version_package():
         assert runtime[package] == f"{package}=={version}"
 
     assert "pytest==9.2.0" in pyproject["dependency-groups"]["dev"]
+
+
+def test_console_script_resolves_to_cli_main():
+    scripts = [
+        entry_point
+        for entry_point in metadata.entry_points(group="console_scripts")
+        if entry_point.name == "atlas"
+    ]
+
+    assert len(scripts) == 1, "exactly one `atlas` console script must be declared"
+    entry_point = scripts[0]
+    assert entry_point.value == "atlas.cli:main"
+
+    loaded = entry_point.load()
+    assert callable(loaded)
+    assert loaded is atlas.cli.main
 
 
 def test_grammars_lock_records_sorted_upstream_provenance():
@@ -123,14 +144,10 @@ def test_dockerfile_version_arg_matches_package():
 def test_dockerfile_grammar_args_match_grammars_lock():
     args = _docker_args()
     rows = _grammars_lock()
-    arg_names = {
-        "tree-sitter": "TREE_SITTER_SHA",
-        "tree-sitter-python": "TREE_SITTER_PYTHON_SHA",
-        "tree-sitter-typescript": "TREE_SITTER_TYPESCRIPT_SHA",
-    }
 
-    for package, name in arg_names.items():
-        assert args[name] == rows[package][2]
+    for package, (_, _, commit) in rows.items():
+        arg_name = f"{package.upper().replace('-', '_')}_SHA"
+        assert args[arg_name] == commit
 
 
 def test_dockerfile_only_installs_hash_pinned_requirements():
@@ -155,14 +172,11 @@ def test_dockerfile_entrypoint_labels_and_version_gate():
     assert 'CMD ["--help"]' in dockerfile
     assert "PYTHONPATH=/app" in dockerfile
     assert "atlas --version" in dockerfile
+    assert "atlas --help" in dockerfile
     assert "${ATLAS_VERSION}" in dockerfile
 
     assert 'org.opencontainers.image.version="${ATLAS_VERSION}"' in dockerfile
-    for name in (
-        "TREE_SITTER_SHA",
-        "TREE_SITTER_PYTHON_SHA",
-        "TREE_SITTER_TYPESCRIPT_SHA",
-    ):
+    for name in _grammar_arg_names():
         assert args[name]
         assert '${' + name + '}' in dockerfile
     assert "org.opencontainers.image.title" in dockerfile
