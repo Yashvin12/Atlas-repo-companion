@@ -90,6 +90,8 @@ def test_docker_image_matches_local_version_and_help(atlas):
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
 
     def docker(*args: str) -> str:
@@ -99,6 +101,7 @@ def test_docker_image_matches_local_version_and_help(atlas):
             capture_output=True,
             text=True,
             encoding="utf-8",
+            errors="replace",
         ).stdout
 
     assert (
