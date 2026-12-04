@@ -79,8 +79,24 @@ OPAQUE_LANGUAGES = {
     ".rb": "ruby",
 }
 
-TS_EXTENSIONS = (".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mjs", ".cjs")
-TS_INDEX_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx")
+TS_EXTENSIONS = (
+    ".ts",
+    ".tsx",
+    ".d.ts",
+    ".mts",
+    ".cts",
+    ".js",
+    ".jsx",
+    ".mjs",
+    ".cjs",
+)
+TS_INDEX_EXTENSIONS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+JS_TO_TS = (
+    (".js", (".ts", ".tsx")),
+    (".jsx", (".tsx",)),
+    (".mjs", (".mts",)),
+    (".cjs", (".cts",)),
+)
 
 
 class BuildError(Exception):
@@ -325,6 +341,11 @@ def _resolve_ts_module(
     candidates: list[str] = []
     if any(base.endswith(extension) for extension in TS_EXTENSIONS):
         candidates.append(base)
+        for javascript, replacements in JS_TO_TS:
+            if base.endswith(javascript):
+                stem = base[: -len(javascript)]
+                candidates.extend(stem + replacement for replacement in replacements)
+                break
     else:
         candidates.extend(base + extension for extension in TS_EXTENSIONS)
         candidates.extend(

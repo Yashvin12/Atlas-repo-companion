@@ -91,7 +91,6 @@ class _PythonExtractor:
         self.cli_objects: set[str] = set()
         self.route_objects: set[str] = set()
         self.decorator_targets: list[tuple[list, str, str]] = []
-        self._all_entries: list[dict] = []
 
     def run(self) -> ParsedFile:
         self._collect_module_facts()
@@ -394,7 +393,8 @@ class _PythonExtractor:
                 attribute_name = _text(attribute)
                 object_name = _text(obj)
                 line = decorator.start_point.row + 1
-                if attribute_name in {"command", "group"} and object_name in self.cli_objects:
+                is_cli = object_name in self.cli_objects or object_name == "click"
+                if attribute_name in {"command", "group"} and is_cli:
                     command_name = self._first_string_arg(call) or function_name
                     self.entries.append(
                         {

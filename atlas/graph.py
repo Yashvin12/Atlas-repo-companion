@@ -99,6 +99,10 @@ def collapse_whitespace(text: str) -> str:
     while index < len(text):
         char = text[index]
         if quote is not None:
+            if char in "\r\n":
+                out.append(" ")
+                index += 1
+                continue
             out.append(char)
             if char == "\\" and index + 1 < len(text):
                 out.append(text[index + 1])
@@ -136,7 +140,6 @@ def symbol_record(
     signature: str,
     exported: bool = False,
     decorators: tuple[str, ...] = (),
-    declared: bool = False,
 ) -> dict:
     return {
         "id": f"symbol:{path}#{qualified_name}",
@@ -149,7 +152,6 @@ def symbol_record(
         "signature": signature,
         "exported": exported,
         "decorators": list(decorators),
-        "declared": declared,
     }
 
 

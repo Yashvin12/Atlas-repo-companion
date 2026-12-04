@@ -89,6 +89,7 @@ class _TypeScriptExtractor:
 
     def run(self) -> ParsedFile:
         self._visit_module(self.root)
+        self._collect_cli_entries()
         self.entries.sort(key=lambda item: (item["kind"], item["name"], item["line"]))
         return ParsedFile(
             path=self.path,
@@ -211,7 +212,12 @@ class _TypeScriptExtractor:
                 )
             return
         if default and value is not None:
-            self._add_entry("export", "default", None, node)
+            target = (
+                self.top_level_ids.get(_text(value))
+                if value.type == "identifier"
+                else None
+            )
+            self._add_entry("export", "default", target, node)
             return
         if source_node is not None:
             self.imports.append(
@@ -270,6 +276,8 @@ class _TypeScriptExtractor:
     def _collect_function(self, node, exported: bool, default: bool) -> None:
         name_node = node.child_by_field_name("name")
         if name_node is None:
+            if default:
+                self._add_entry("export", "default", f"file:{self.path}", node)
             return
         name = _text(name_node)
         async_prefix = "async " if any(
@@ -302,6 +310,8 @@ class _TypeScriptExtractor:
     def _collect_class(self, node, exported: bool, default: bool) -> None:
         name_node = node.child_by_field_name("name")
         if name_node is None:
+            if default:
+                self._add_entry("export", "default", f"file:{self.path}", node)
             return
         name = _text(name_node)
         abstract = "abstract " if node.type == "abstract_class_declaration" else ""
@@ -445,9 +455,14 @@ class _TypeScriptExtractor:
                 if body is not None:
                     self._collect_calls(body, symbol_id)
             elif value is not None and value.type == "function_expression":
+                async_prefix = (
+                    "async "
+                    if any(child.type == "async" for child in value.children)
+                    else ""
+                )
                 signature = (
                     f"{self._export_prefix(exported, default)}"
-                    f"{kind} {name} = function{self._parameters(value)}"
+                    f"{kind} {name} = {async_prefix}function{self._parameters(value)}"
                     f"{self._return_type(value)}"
                 )
                 symbol_id = self._add_symbol(
@@ -496,7 +511,12 @@ class _TypeScriptExtractor:
         )
 
     def _arrow_signature(self, node) -> str:
-        return f"{self._parameters(node)}{self._return_type(node)} =>"
+        async_prefix = (
+            "async "
+            if any(child.type == "async" for child in node.children)
+            else ""
+        )
+        return f"{async_prefix}{self._parameters(node)}{self._return_type(node)} =>"
 
     # -- symbols and calls --------------------------------------------
 
@@ -553,6 +573,83 @@ class _TypeScriptExtractor:
             elif child.type == "new_expression":
                 self._add_new(child, symbol_id)
             self._collect_calls(child, symbol_id)
+
+    def _collect_cli_entries(self) -> None:
+        command_calls: list[tuple[object, str]] = []
+        actions: dict[tuple[int, int], str] = {}
+        for call in self._all_calls(self.root):
+            function = call.child_by_field_name("function")
+            if function is None or function.type != "member_expression":
+                continue
+            prop = function.child_by_field_name("property")
+            obj = function.child_by_field_name("object")
+            if prop is None or obj is None:
+                continue
+            prop_name = _text(prop)
+            if (
+                prop_name == "command"
+                and obj.type == "identifier"
+                and _text(obj) in {"program", "cli"}
+            ):
+                name = self._first_string_argument(call)
+                if name is not None:
+                    command_calls.append((call, name))
+            elif prop_name == "action":
+                handler = self._first_identifier_argument(call)
+                if handler is not None:
+                    root = self._command_root(obj)
+                    if root is not None:
+                        actions[(root.start_byte, root.end_byte)] = handler
+
+        seen: set[tuple[str, int]] = set()
+        for call, name in command_calls:
+            key = (name, call.start_point.row + 1)
+            if key in seen:
+                continue
+            seen.add(key)
+            handler = actions.get((call.start_byte, call.end_byte))
+            target = self.top_level_ids.get(handler) if handler else None
+            self._add_entry("cli", name, target or f"file:{self.path}", call)
+
+    def _all_calls(self, node):
+        for child in node.named_children:
+            if child.type == "call_expression":
+                yield child
+            yield from self._all_calls(child)
+
+    def _command_root(self, node):
+        while node is not None and node.type == "call_expression":
+            function = node.child_by_field_name("function")
+            if function is None or function.type != "member_expression":
+                return None
+            prop = function.child_by_field_name("property")
+            obj = function.child_by_field_name("object")
+            if prop is None or obj is None:
+                return None
+            if (
+                _text(prop) == "command"
+                and obj.type == "identifier"
+                and _text(obj) in {"program", "cli"}
+            ):
+                return node
+            node = obj
+        return None
+
+    def _first_string_argument(self, call) -> str | None:
+        arguments = call.child_by_field_name("arguments")
+        if arguments is None:
+            return None
+        for argument in arguments.named_children:
+            return _string_value(argument) if argument.type == "string" else None
+        return None
+
+    def _first_identifier_argument(self, call) -> str | None:
+        arguments = call.child_by_field_name("arguments")
+        if arguments is None:
+            return None
+        for argument in arguments.named_children:
+            return _text(argument) if argument.type == "identifier" else None
+        return None
 
     def _add_call(self, node, symbol_id: str) -> None:
         function = node.child_by_field_name("function")
