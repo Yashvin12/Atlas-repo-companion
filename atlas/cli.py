@@ -1,8 +1,8 @@
 """Atlas command line interface.
 
-Only the command skeleton lives here for now. Each command is a stub that
-reports the ticket that will implement it, so the CLI contract (version, help
-and failure behaviour) can be relied on before the features land.
+`build` is implemented; the remaining commands are stubs that report the
+ticket that will implement them, so the CLI contract (version, help and
+failure behaviour) can be relied on before the features land.
 """
 
 from __future__ import annotations
