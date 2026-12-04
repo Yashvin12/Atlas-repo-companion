@@ -179,18 +179,26 @@ def _build_chains(graph: dict) -> list[dict]:
                 )
                 budget -= 1
                 return
-            further = adjacency.get(symbol_id, [])
-            truncated = depth >= 3 and bool(further)
             nodes.append(
                 {
                     "symbol": symbol_id,
                     "depth": depth,
-                    "truncated": truncated,
+                    "truncated": False,
                     "cycle": False,
                 }
             )
             budget -= 1
-            if truncated:
+            further = adjacency.get(symbol_id, [])
+            if depth >= 3:
+                if further:
+                    nodes.append(
+                        {
+                            "symbol": None,
+                            "depth": depth + 1,
+                            "truncated": True,
+                            "cycle": False,
+                        }
+                    )
                 return
             for callee in further:
                 walk(callee, depth + 1, path | {symbol_id})

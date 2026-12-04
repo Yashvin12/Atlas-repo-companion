@@ -174,7 +174,6 @@ class _PythonExtractor:
 
     def _collect_import(self, node) -> None:
         if node.type == "import_statement":
-            names: list[str] = []
             for imported in node.children_by_field_name("name"):
                 module = _text(imported)
                 local = module.split(".")[0]
@@ -185,11 +184,13 @@ class _PythonExtractor:
                         module = _text(name_node)
                     if alias is not None:
                         local = _text(alias)
-                names.append(module)
                 self.bindings[local] = Binding(module=module, namespace=True)
-            if names:
                 self.imports.append(
-                    ImportRecord(module=names[0], names=(), line=node.start_point.row + 1)
+                    ImportRecord(
+                        module=module,
+                        names=(),
+                        line=node.start_point.row + 1,
+                    )
                 )
             return
 

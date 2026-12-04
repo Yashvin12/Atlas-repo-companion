@@ -232,6 +232,20 @@ def _parse_files(
                     )
                 )
                 continue
+            except Exception as failure:  # never fail the whole build on one file
+                detail = " ".join(str(failure).split()) or type(failure).__name__
+                detail = detail.replace(str(root), "<root>")[:200]
+                warnings.append(f"{relative}: parse failed: {detail}")
+                parsed.append(
+                    _opaque_parsed(
+                        relative,
+                        language,
+                        _line_count(text),
+                        text,
+                        reason="parse_error",
+                    )
+                )
+                continue
             parsed.append(parsed_file)
         elif suffix in OPAQUE_LANGUAGES:
             language = OPAQUE_LANGUAGES[suffix]
@@ -511,6 +525,8 @@ def _resolve_call(
             if len(candidates) == 1:
                 return candidates[0]["id"], "same-class"
         binding = parsed_file.bindings.get(call.receiver)
+        if binding is None and "." in call.receiver:
+            binding = parsed_file.bindings.get(call.receiver.split(".", 1)[0])
         if binding is not None:
             target = _binding_target(
                 parsed_file, binding, python_modules, ts_files
@@ -650,7 +666,10 @@ def _assemble_graph(
                     "line": imported.line,
                     "resolved": imported.resolved,
                 }
-                for imported in parsed_file.imports
+                for imported in sorted(
+                    parsed_file.imports,
+                    key=lambda item: (item.line, item.module),
+                )
             ],
             "lines": parsed_file.lines,
         }
