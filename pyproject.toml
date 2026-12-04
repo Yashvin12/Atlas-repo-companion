@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "atlas"
+dynamic = ["version"]
+description = "Atlas: deterministic Code Graph, CODEMAP, and read-only MCP Serve."
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "tree-sitter==0.27.0",
+    "tree-sitter-python==0.25.0",
+    "tree-sitter-typescript==0.23.2",
+]
+
+[project.scripts]
+atlas = "atlas.cli:main"
+
+[dependency-groups]
+dev = ["pytest==9.2.0"]
+
+[tool.hatch.version]
+path = "atlas/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["atlas"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

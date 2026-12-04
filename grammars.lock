@@ -1,0 +1,7 @@
+# Pinned tree-sitter grammar provenance for Atlas.
+# Columns: package  pypi_version  upstream_tag  commit_sha
+# Sorted by package. No timestamps. Bumps are explicit reviewed changes.
+
+tree-sitter 0.27.0 v0.27.0 6070dbfefd326bd735e5683eb128cc1b57dad0c0
+tree-sitter-python 0.25.0 v0.25.0 293fdc02038ee2bf0e2e206711b69c90ac0d413f
+tree-sitter-typescript 0.23.2 v0.23.2 f975a621f4e7f532fe322e13c4f79495e0a7b2e7
