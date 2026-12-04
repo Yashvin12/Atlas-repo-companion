@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from pathlib import Path
 
 from tests.support import copy_fixture, run_atlas
@@ -251,3 +252,351 @@ def test_missing_root_and_non_directory_root_fail_cleanly(tmp_path):
     lines = [line for line in file_result.stderr.splitlines() if line.strip()]
     assert len(lines) == 1
     assert lines[0].startswith("atlas build: ")
+
+
+def test_typescript_fixture_uses_right_grammars_and_records(tmp_path):
+    root = copy_fixture(tmp_path, "typescript_repo")
+
+    result = run_atlas("build", str(root))
+
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    graph = _graph(root)
+
+    files = {record["path"]: record for record in graph["files"]}
+    assert sorted(files) == [
+        "src/component.tsx",
+        "src/index.ts",
+        "src/util.ts",
+        "src/widget.jsx",
+    ]
+    assert files["src/component.tsx"]["language"] == "typescript"
+    assert files["src/widget.jsx"]["language"] == "javascript"
+    assert files["src/index.ts"]["imports"] == [
+        {
+            "module": "./util",
+            "names": ["Box", "distance"],
+            "line": 1,
+            "resolved": "file:src/util.ts",
+        }
+    ]
+
+    signatures = {
+        symbol["qualified_name"]: symbol["signature"]
+        for symbol in graph["symbols"]
+    }
+    assert signatures == {
+        "distance": "export function distance(a: Point, b: Point): number",
+        "Box": "export class Box",
+        "Box.constructor": "constructor(public width: number)",
+        "Box.label": "label = (prefix: string): string =>",
+        "Box.area": "area(): number",
+        "FancyBox": "export class FancyBox extends Box implements Point",
+        "scale": "export const scale = (value: number, factor: number): number =>",
+        "single": "export const single = value =>",
+        "measure": "export function measure(size: number): number",
+        "main": "export default function main(): number",
+        "Badge": "export function Badge(props: { label: string })",
+        "Widget": "export function Widget()",
+    }
+    assert {
+        (entry["kind"], entry["name"], entry["target"])
+        for entry in graph["entries"]
+    } == {
+        ("export", "Point", None),
+        ("export", "distance", "symbol:src/util.ts#distance"),
+        ("export", "Box", "symbol:src/util.ts#Box"),
+        ("export", "FancyBox", "symbol:src/util.ts#FancyBox"),
+        ("export", "default", "symbol:src/index.ts#main"),
+        ("export", "measure", "symbol:src/index.ts#measure"),
+        ("export", "resize", "symbol:src/index.ts#scale"),
+        ("export", "scale", "symbol:src/index.ts#scale"),
+        ("export", "single", "symbol:src/index.ts#single"),
+        ("export", "Badge", "symbol:src/component.tsx#Badge"),
+        ("export", "Widget", "symbol:src/widget.jsx#Widget"),
+    }
+    assert _calls(graph) == {
+        ("measure", "Box"),
+        ("measure", "distance"),
+        ("measure", "scale"),
+        ("main", "measure"),
+    }
+    assert {
+        (
+            record["path"],
+            _qualified(graph)[record["caller"]],
+            _qualified(graph)[record["callee"]],
+            tuple(record["arguments"]),
+        )
+        for record in graph["data_flow"]
+    } == {
+        ("src/index.ts", "measure", "scale", ("size", "2")),
+        ("src/index.ts", "main", "measure", ("4",)),
+    }
+
+    text = _codemap(root)
+    assert "export const scale = (value: number, factor: number): number =>" in text
+    assert "export class Box" in text
+
+
+def test_typescript_double_build_is_byte_identical(tmp_path):
+    root = copy_fixture(tmp_path, "typescript_repo")
+
+    first = run_atlas("build", str(root))
+    assert first.returncode == 0
+    before = {
+        path: path.read_bytes()
+        for path in [root / GRAPH, root / CODEMAP]
+    }
+
+    second = run_atlas("build", str(root))
+    assert second.returncode == 0
+    after = {
+        path: path.read_bytes()
+        for path in [root / GRAPH, root / CODEMAP]
+    }
+
+    assert before == after
+    for payload in after.values():
+        assert b"\r" not in payload
+        assert str(root) not in payload.decode("utf-8")
+
+
+def test_polyglot_opaque_files_and_no_cross_language_calls(tmp_path):
+    root = copy_fixture(tmp_path, "polyglot_repo")
+
+    result = run_atlas("build", str(root))
+
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    graph = _graph(root)
+
+    opaque_paths = {
+        "src/go/main.go": "go",
+        "src/rust/lib.rs": "rust",
+        "src/java/App.java": "java",
+        "src/c/main.c": "c",
+        "src/ruby/app.rb": "ruby",
+    }
+    files = {record["path"]: record for record in graph["files"]}
+    for path, language in opaque_paths.items():
+        record = files[path]
+        assert record["opaque"] is True
+        assert record["language"] == language
+        assert record["symbols"] == []
+        assert record["imports"]
+    assert files["src/python/app.py"]["opaque"] is False
+    assert files["src/ts/app.ts"]["opaque"] is False
+
+    assert all(
+        symbol["path"] not in opaque_paths for symbol in graph["symbols"]
+    )
+    assert {
+        record["module"] for record in files["src/go/main.go"]["imports"]
+    } == {"fmt", "os"}
+    assert {
+        record["module"] for record in files["src/rust/lib.rs"]["imports"]
+    } == {"std::collections::HashMap", "helpers"}
+    assert {
+        record["module"] for record in files["src/java/App.java"]["imports"]
+    } == {"java.util.List", "java.util.Collections.emptyList"}
+    assert {
+        record["module"] for record in files["src/c/main.c"]["imports"]
+    } == {"stdio.h", "local.h"}
+    assert {
+        record["module"] for record in files["src/ruby/app.rb"]["imports"]
+    } == {"json", "helper"}
+
+    symbols = {symbol["id"]: symbol for symbol in graph["symbols"]}
+    language = {record["path"]: record["language"] for record in graph["files"]}
+    call_edges = [
+        edge for edge in graph["edges"] if edge["kind"] == "calls"
+    ]
+    for edge in call_edges:
+        caller = symbols[edge["from"]]
+        callee = symbols[edge["to"]]
+        assert language[caller["path"]] == language[callee["path"]]
+        assert caller["path"] not in opaque_paths
+        assert callee["path"] not in opaque_paths
+
+    assert _calls(graph) == {("py_only", "shared"), ("ts_helper", "shared")}
+    shared_targets = {
+        (symbols[edge["from"]]["path"], symbols[edge["to"]]["path"])
+        for edge in call_edges
+        if symbols[edge["to"]]["name"] == "shared"
+    }
+    assert shared_targets == {
+        ("src/python/app.py", "src/python/app.py"),
+        ("src/ts/app.ts", "src/ts/app.ts"),
+    }
+
+    opaque = _section(_codemap(root), "## Opaque files")
+    for path in opaque_paths:
+        assert f"`{path}`" in opaque
+
+
+def test_large_fixture_caps_codemap_and_preserves_every_symbol(tmp_path):
+    root = tmp_path / "large_repo"
+    root.mkdir()
+    lines = ["import typer", "", "app = typer.Typer()", ""]
+    for index in range(1, 2201):
+        lines.extend(
+            [
+                f"def f{index:04d}(value: int) -> int:",
+                "    return value + 1",
+                "",
+            ]
+        )
+    lines.extend(["@app.command()", "def run() -> None:"])
+    lines.extend(f"    f{index:04d}({index})" for index in range(1, 2201))
+    (root / "large.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    result = run_atlas("build", str(root))
+
+    assert result.returncode == 0, result.stderr
+    assert "capped with" in result.stdout
+    text = _codemap(root)
+    assert len(text.splitlines()) <= 2000
+    assert len(text.encode("utf-8")) <= 60 * 1024
+    assert "Graph Shard" in text
+    assert "## Topology" in text
+    assert "## Entries" in text
+    assert "## Signatures" in text
+    assert str(root) not in text
+
+    graph = _graph(root)
+    assert len(graph["symbols"]) == 2201
+    sections = {shard["section"] for shard in graph["shards"]}
+    assert {"data-flow", "call-chains", "signatures"} <= sections
+
+    shard_symbols: set[str] = set()
+    for shard in graph["shards"]:
+        shard_path = root / shard["path"]
+        assert shard_path.is_file()
+        assert shard["key"] in text
+        payload = json.loads(shard_path.read_text(encoding="utf-8"))
+        assert payload["key"] == shard["key"]
+        assert payload["section"] == shard["section"]
+        assert len(payload["records"]) == shard["records"]
+        if payload["section"] == "signatures":
+            shard_symbols.update(record["id"] for record in payload["records"])
+
+    all_symbols = {symbol["id"] for symbol in graph["symbols"]}
+    rendered = {symbol_id for symbol_id in all_symbols if symbol_id in text}
+    assert rendered | shard_symbols == all_symbols
+    assert "symbol:large.py#f2200" in shard_symbols
+    assert "symbol:large.py#f2200" not in text
+
+    outputs = [
+        root / GRAPH,
+        root / CODEMAP,
+        *sorted((root / ".atlas" / "shards").glob("*.json")),
+    ]
+    before = {path.relative_to(root): path.read_bytes() for path in outputs}
+    second = run_atlas("build", str(root))
+    assert second.returncode == 0
+    assert second.stdout == result.stdout
+    after = {path.relative_to(root): path.read_bytes() for path in outputs}
+    assert before == after
+
+
+def test_unparseable_supported_file_degrades_to_opaque_with_warning(tmp_path):
+    root = copy_fixture(tmp_path, "unparseable_repo")
+    (root / "blob.bin").write_bytes(b"\x00\x01\x02binary")
+
+    result = run_atlas("build", cwd=root)
+
+    assert result.returncode == 0
+    assert "Traceback" not in result.stderr
+    warnings = [
+        line for line in result.stderr.splitlines() if line.strip()
+    ]
+    assert len(warnings) == 1
+    assert warnings[0].startswith("atlas build: warning: broken.py: ")
+    assert "line 1" in warnings[0]
+    assert "expected" in warnings[0]
+
+    graph = _graph(root)
+    files = {record["path"]: record for record in graph["files"]}
+    assert "blob.bin" not in files
+    assert files["broken.py"]["opaque"] is True
+    assert files["broken.py"]["unparseable"] is True
+    assert files["broken.py"]["reason"] == "parse_error"
+    assert files["broken.py"]["symbols"] == []
+    assert files["good.py"]["opaque"] is False
+    assert [symbol["qualified_name"] for symbol in graph["symbols"]] == ["good"]
+    assert graph["symbols"][0]["signature"] == "def good() -> int"
+
+    text = _codemap(root)
+    assert "blob.bin (binary)" in _section(text, "## Topology")
+    opaque = _section(text, "## Opaque files")
+    assert "`broken.py` (python, unparseable)" in opaque
+
+
+def test_crlf_and_bom_source_is_normalized(tmp_path):
+    root = tmp_path / "newline_repo"
+    root.mkdir()
+    (root / "weird.py").write_bytes(
+        b"\xef\xbb\xbfdef weird(value: int) -> int:\r\n"
+        b"    return value\r\n"
+    )
+
+    result = run_atlas("build", cwd=root)
+
+    assert result.returncode == 0, result.stderr
+    graph = _graph(root)
+    assert [symbol["signature"] for symbol in graph["symbols"]] == [
+        "def weird(value: int) -> int"
+    ]
+    for path in [root / GRAPH, root / CODEMAP]:
+        payload = path.read_bytes()
+        assert b"\r" not in payload
+        assert not payload.startswith(b"\xef\xbb\xbf")
+
+
+def test_git_repo_uses_head_sha_for_source_sha(tmp_path):
+    root = copy_fixture(tmp_path, "python_repo")
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(
+        ["git", "config", "user.email", "atlas@example.com"],
+        cwd=root,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "Atlas Test"],
+        cwd=root,
+        check=True,
+    )
+    subprocess.run(["git", "add", "."], cwd=root, check=True)
+    subprocess.run(
+        ["git", "commit", "-qm", "fixture"], cwd=root, check=True
+    )
+    expected = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    ).stdout.strip()
+
+    result = run_atlas("build", cwd=root)
+
+    assert result.returncode == 0, result.stderr
+    assert _graph(root)["source_sha"] == expected
+
+
+def test_empty_repository_still_renders_every_section(tmp_path):
+    root = tmp_path / "empty_repo"
+    root.mkdir()
+
+    result = run_atlas("build", cwd=root)
+
+    assert result.returncode == 0, result.stderr
+    graph = _graph(root)
+    assert graph["files"] == []
+    assert graph["symbols"] == []
+    assert graph["entries"] == []
+    text = _codemap(root)
+    positions = [text.index(heading) for heading in HEADINGS]
+    assert positions == sorted(positions)
