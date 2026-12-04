@@ -92,7 +92,7 @@ def extract_imports(language: str, text: str) -> list[ImportRecord]:
                 _append(records, match.group(2), line_number)
         elif language == "python":
             match = PY_FROM.match(line) or PY_IMPORT.match(line)
-            if match:
+            if match and match.group(1) != "__future__":
                 _append(records, match.group(1), line_number)
         elif language in ("typescript", "javascript"):
             match = TS_IMPORT.match(line) or TS_EXPORT_FROM.match(line)

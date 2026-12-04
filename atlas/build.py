@@ -99,10 +99,6 @@ JS_TO_TS = (
 )
 
 
-class BuildError(Exception):
-    """A clean, user-facing build failure."""
-
-
 def _sort_paths(paths: list[str]) -> list[str]:
     return sorted(paths, key=lambda item: item.encode("utf-8"))
 
@@ -124,7 +120,7 @@ def discover(root: Path) -> list[str]:
             if full.is_symlink():
                 continue
             relative = full.relative_to(root).as_posix()
-            if relative == "CODEMAP.md":
+            if relative in {".git", "CODEMAP.md"}:
                 continue
             discovered.append(relative)
     return _sort_paths(discovered)
@@ -468,7 +464,7 @@ def _resolve_calls(
             )
             if resolved is None:
                 continue
-            callee, resolution = resolved
+            callee = resolved[0]
             caller = by_id[call.caller_id]
             callee_symbol = by_id[callee]
             if parsed_file.family != by_path[callee_symbol["path"]].family:
@@ -481,7 +477,6 @@ def _resolve_calls(
                     "from": call.caller_id,
                     "to": callee,
                     "line": call.line,
-                    "resolution": resolution,
                 },
             )
             if callee_symbol["path"] == caller["path"]:

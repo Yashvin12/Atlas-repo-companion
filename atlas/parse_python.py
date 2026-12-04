@@ -86,7 +86,6 @@ class _PythonExtractor:
         self.entries: list[dict] = []
         self.all_names: set[str] = set()
         self.all_lines: dict[str, int] = {}
-        self.symbol_ids: dict[str, str] = {}
         self.top_level_ids: dict[str, str] = {}
         self.cli_objects: set[str] = set()
         self.route_objects: set[str] = set()
@@ -183,6 +182,8 @@ class _PythonExtractor:
                         module = _text(name_node)
                     if alias is not None:
                         local = _text(alias)
+                if module == "__future__":
+                    continue
                 self.bindings[local] = Binding(module=module, namespace=True)
                 self.imports.append(
                     ImportRecord(
@@ -197,6 +198,8 @@ class _PythonExtractor:
             return
         module_node = node.child_by_field_name("module_name")
         module = _text(module_node) if module_node is not None else ""
+        if module == "__future__":
+            return
         imported_names: list[str] = []
         for imported in node.children_by_field_name("name"):
             imported_text = _text(imported)
@@ -285,7 +288,7 @@ class _PythonExtractor:
                 exported=exported,
                 decorators=tuple(collapse_whitespace(item) for item in decorators),
             )
-            self._add_symbol(record, qualified, parent_kind)
+            self._add_symbol(record, parent_kind)
             if body is not None:
                 self._visit_block(body, scope=[*scope, name], parent_kind="class")
             return
@@ -310,21 +313,20 @@ class _PythonExtractor:
             exported=exported,
             decorators=tuple(collapse_whitespace(item) for item in decorators),
         )
-        symbol_id = self._add_symbol(record, qualified, parent_kind)
+        symbol_id = self._add_symbol(record, parent_kind)
         if decorator_nodes:
             self.decorator_targets.append((decorator_nodes, symbol_id, name))
         if body is not None:
             self._collect_calls(body, symbol_id)
             self._visit_block(body, scope=[*scope, name], parent_kind="function")
 
-    def _add_symbol(self, record: dict, qualified: str, parent_kind: str) -> str:
+    def _add_symbol(self, record: dict, parent_kind: str) -> str:
         symbol_id = record["id"]
         if symbol_id in self.used_ids:
             symbol_id = f"{symbol_id}@{record['line']}"
             record["id"] = symbol_id
         self.used_ids.add(symbol_id)
         self.symbols.append(record)
-        self.symbol_ids.setdefault(qualified, symbol_id)
         if parent_kind == "module":
             self.top_level_ids.setdefault(record["name"], symbol_id)
         return symbol_id
