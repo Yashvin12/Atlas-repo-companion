@@ -6,21 +6,10 @@ import os
 import re
 import shutil
 import subprocess
-from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
-
-EXPECTED_COMMANDS = {
-    "build": "Build the Code Graph and render CODEMAP.md (offline, deterministic).",
-    "serve": "Serve the Code Graph read-only over MCP stdio for navigation queries.",
-    "check": "Check CODEMAP paths, signatures, triggers, and Drift; fail CI on hard errors.",
-    "slim": "Relocate detail into Triggered Skills to hold the Lean AGENTS budget.",
-    "export": "Assemble the OKF Bundle directory with llms.txt and Viewer.",
-}
-
-STUB_TICKETS = {"build": 3, "serve": 4, "check": 5, "slim": 7, "export": 8}
+from tests.support import EXPECTED_COMMANDS, EXPECTED_VERSION, ROOT, STUB_TICKETS
 
 COMMAND_LINE = re.compile(r"^\s{2,}(?P<name>[a-z]+)\s{2,}(?P<description>\S.*)$")
 
@@ -38,7 +27,7 @@ def test_version_prints_single_line(atlas):
     result = atlas("--version")
 
     assert result.returncode == 0
-    assert result.stdout == "atlas 0.1.0\n"
+    assert result.stdout == f"atlas {EXPECTED_VERSION}\n"
     assert result.stderr == ""
 
 
@@ -112,5 +101,9 @@ def test_docker_image_matches_local_version_and_help(atlas):
             encoding="utf-8",
         ).stdout
 
-    assert docker("--version") == atlas("--version").stdout == "atlas 0.1.0\n"
+    assert (
+        docker("--version")
+        == atlas("--version").stdout
+        == f"atlas {EXPECTED_VERSION}\n"
+    )
     assert docker("--help") == atlas("--help").stdout

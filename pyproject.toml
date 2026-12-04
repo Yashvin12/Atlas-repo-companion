@@ -5,8 +5,8 @@ build-backend = "hatchling.build"
 [project]
 name = "atlas"
 dynamic = ["version"]
-description = "Agent-ready repo companion: deterministic Code Graph, CODEMAP, and read-only MCP Serve."
-requires-python = ">=3.11"
+description = "Atlas: deterministic Code Graph, CODEMAP, and read-only MCP Serve."
+requires-python = ">=3.13,<3.14"
 dependencies = [
     "tree-sitter==0.27.0",
     "tree-sitter-python==0.25.0",

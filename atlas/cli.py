@@ -9,31 +9,53 @@ from __future__ import annotations
 
 import argparse
 import sys
+from typing import NamedTuple
 
 from atlas import __version__
 
+EXIT_NOT_IMPLEMENTED = 3
+
+
+class Command(NamedTuple):
+    """One Atlas command: help text plus the ticket that implements it."""
+
+    name: str
+    description: str
+    ticket: int
+
+
 # Ordered exactly as `atlas --help` must list them.
-COMMANDS: dict[str, str] = {
-    "build": "Build the Code Graph and render CODEMAP.md (offline, deterministic).",
-    "serve": "Serve the Code Graph read-only over MCP stdio for navigation queries.",
-    "check": "Check CODEMAP paths, signatures, triggers, and Drift; fail CI on hard errors.",
-    "slim": "Relocate detail into Triggered Skills to hold the Lean AGENTS budget.",
-    "export": "Assemble the OKF Bundle directory with llms.txt and Viewer.",
-}
-
-# Ticket that turns each stub into a real command.
-OWNING_TICKETS: dict[str, int] = {
-    "build": 3,
-    "serve": 4,
-    "check": 5,
-    "slim": 7,
-    "export": 8,
-}
-
-DESCRIPTION = (
-    "Agent-ready repo companion: offline determinism, a checked-in Code Graph, "
-    "a CODEMAP, and a read-only MCP Serve."
+COMMANDS: tuple[Command, ...] = (
+    Command(
+        "build",
+        "Build the Code Graph and render CODEMAP.md (offline, deterministic).",
+        3,
+    ),
+    Command(
+        "serve",
+        "Start the read-only Serve MCP server over stdio for Code Graph "
+        "navigation queries.",
+        4,
+    ),
+    Command(
+        "check",
+        "Run the Check validator over CODEMAP paths, signatures, triggers, "
+        "and Drift.",
+        5,
+    ),
+    Command(
+        "slim",
+        "Relocate detail into Triggered Skills to hold the Lean AGENTS budget.",
+        7,
+    ),
+    Command(
+        "export",
+        "Assemble the OKF Bundle directory with llms.txt and Viewer.",
+        8,
+    ),
 )
+
+DESCRIPTION = "Atlas: deterministic Code Graph, CODEMAP, and read-only MCP Serve."
 
 
 def _formatter(prog: str) -> argparse.HelpFormatter:
@@ -53,11 +75,11 @@ def build_parser() -> argparse.ArgumentParser:
         version=f"atlas {__version__}",
     )
     subparsers = parser.add_subparsers(dest="command")
-    for name, description in COMMANDS.items():
+    for command in COMMANDS:
         subparsers.add_parser(
-            name,
-            help=description,
-            description=description,
+            command.name,
+            help=command.description,
+            description=command.description,
             formatter_class=_formatter,
         )
     return parser
@@ -71,9 +93,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 0
 
-    ticket = OWNING_TICKETS[args.command]
+    command = next((item for item in COMMANDS if item.name == args.command), None)
+    if command is None:
+        parser.error(f"unknown command: {args.command}")
+
     print(
-        f"atlas {args.command}: not implemented yet (owned by ticket #{ticket})",
+        f"atlas {command.name}: not implemented yet (owned by ticket #{command.ticket})",
         file=sys.stderr,
     )
-    return 3
+    return EXIT_NOT_IMPLEMENTED
