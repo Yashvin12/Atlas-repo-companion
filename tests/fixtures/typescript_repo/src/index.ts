@@ -2,6 +2,8 @@ import { Box, distance } from "./util";
 
 export const scale = (value: number, factor: number): number => value * factor;
 
+export const load = async (value: number): Promise<number> => value;
+
 export const single = value => value;
 
 export function measure(size: number): number {
@@ -14,3 +16,6 @@ export default function main(): number {
 }
 
 export { scale as resize };
+
+program.command("build").action(main);
+cli.command("lint");

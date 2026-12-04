@@ -184,6 +184,27 @@ def test_python_fixture_records_files_symbols_entries_imports_and_calls(tmp_path
     assert add_call["arguments"] == ["count", "2"]
 
 
+def test_python_click_and_argparse_entries(tmp_path):
+    root = copy_fixture(tmp_path, "python_entries_repo")
+
+    result = run_atlas("build", cwd=root)
+
+    assert result.returncode == 0, result.stderr
+    graph = _graph(root)
+    entries = {
+        (entry["kind"], entry["name"], entry["target"])
+        for entry in graph["entries"]
+    }
+    assert entries == {
+        ("cli", "group", "symbol:app.py#group"),
+        ("cli", "hello", "symbol:app.py#hello"),
+        ("cli", "serve", "symbol:app.py#serve_cmd"),
+    }
+    assert {
+        symbol["qualified_name"] for symbol in graph["symbols"]
+    } == {"hello", "group", "serve_cmd"}
+
+
 def test_python_codemap_has_fixed_sections_chains_and_data_flow(tmp_path):
     root = copy_fixture(tmp_path, "python_repo")
     assert run_atlas("build", cwd=root).returncode == 0
@@ -293,6 +314,7 @@ def test_typescript_fixture_uses_right_grammars_and_records(tmp_path):
         "Box.area": "area(): number",
         "FancyBox": "export class FancyBox extends Box implements Point",
         "scale": "export const scale = (value: number, factor: number): number =>",
+        "load": "export const load = async (value: number): Promise<number> =>",
         "single": "export const single = value =>",
         "measure": "export function measure(size: number): number",
         "main": "export default function main(): number",
@@ -303,6 +325,8 @@ def test_typescript_fixture_uses_right_grammars_and_records(tmp_path):
         (entry["kind"], entry["name"], entry["target"])
         for entry in graph["entries"]
     } == {
+        ("cli", "build", "symbol:src/index.ts#main"),
+        ("cli", "lint", "file:src/index.ts"),
         ("export", "Point", None),
         ("export", "distance", "symbol:src/util.ts#distance"),
         ("export", "Box", "symbol:src/util.ts#Box"),
@@ -311,6 +335,7 @@ def test_typescript_fixture_uses_right_grammars_and_records(tmp_path):
         ("export", "measure", "symbol:src/index.ts#measure"),
         ("export", "resize", "symbol:src/index.ts#scale"),
         ("export", "scale", "symbol:src/index.ts#scale"),
+        ("export", "load", "symbol:src/index.ts#load"),
         ("export", "single", "symbol:src/index.ts#single"),
         ("export", "Badge", "symbol:src/component.tsx#Badge"),
         ("export", "Widget", "symbol:src/widget.jsx#Widget"),
@@ -337,6 +362,9 @@ def test_typescript_fixture_uses_right_grammars_and_records(tmp_path):
     text = _codemap(root)
     assert "export const scale = (value: number, factor: number): number =>" in text
     assert "export class Box" in text
+    assert "### CLI" in text
+    assert "`build`" in text
+    assert "`lint`" in text
 
 
 def test_typescript_double_build_is_byte_identical(tmp_path):
@@ -360,6 +388,49 @@ def test_typescript_double_build_is_byte_identical(tmp_path):
     for payload in after.values():
         assert b"\r" not in payload
         assert str(root) not in payload.decode("utf-8")
+
+
+def test_typescript_js_specifier_and_module_extensions(tmp_path):
+    root = copy_fixture(tmp_path, "ts_modules_repo")
+
+    result = run_atlas("build", cwd=root)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    graph = _graph(root)
+
+    files = {record["path"]: record for record in graph["files"]}
+    assert {
+        path: record["language"] for path, record in files.items()
+    } == {
+        "src/extra.cts": "typescript",
+        "src/extra.mts": "typescript",
+        "src/legacy.cjs": "javascript",
+        "src/legacy.mjs": "javascript",
+        "src/main.ts": "typescript",
+        "src/util.ts": "typescript",
+    }
+    assert not any(record["opaque"] for record in files.values())
+    assert files["src/main.ts"]["imports"] == [
+        {
+            "module": "./util.js",
+            "names": ["ping"],
+            "line": 1,
+            "resolved": "file:src/util.ts",
+        }
+    ]
+    assert _calls(graph) == {("run", "ping")}
+    assert {
+        symbol["qualified_name"]: symbol["signature"]
+        for symbol in graph["symbols"]
+    } == {
+        "ping": "export function ping(value: number): number",
+        "run": "export function run(): number",
+        "mts": "export function mts(value: number): number",
+        "cts": "export function cts(value: number): number",
+        "esm": "export function esm(): number",
+        "commonjs": "export function commonjs(): number",
+    }
 
 
 def test_polyglot_opaque_files_and_no_cross_language_calls(tmp_path):
