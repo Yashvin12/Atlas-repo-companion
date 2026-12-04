@@ -11,11 +11,15 @@ export function measure(size: number): number {
   return distance({ x: 0, y: 0 }, { x: box.area(), y: scale(size, 2) });
 }
 
+function hidden(value: number): number {
+  return value;
+}
+
 export default function main(): number {
   return measure(4);
 }
 
-export { scale as resize };
+export { scale as resize, hidden };
 
 program.command("build").action(main);
 cli.command("lint");

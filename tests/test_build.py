@@ -336,10 +336,18 @@ def test_typescript_fixture_uses_right_grammars_and_records(tmp_path):
         "load": "export const load = async (value: number): Promise<number> =>",
         "single": "export const single = value =>",
         "measure": "export function measure(size: number): number",
+        "hidden": "function hidden(value: number): number",
         "main": "export default function main(): number",
         "Badge": "export function Badge(props: { label: string })",
         "Widget": "export function Widget()",
     }
+    exported = {
+        symbol["qualified_name"]: symbol["exported"]
+        for symbol in graph["symbols"]
+    }
+    assert exported["hidden"] is True
+    assert exported["main"] is True
+    assert exported["Box.area"] is False
     assert {
         (entry["kind"], entry["name"], entry["target"])
         for entry in graph["entries"]
@@ -353,6 +361,7 @@ def test_typescript_fixture_uses_right_grammars_and_records(tmp_path):
         ("export", "default", "symbol:src/index.ts#main"),
         ("export", "measure", "symbol:src/index.ts#measure"),
         ("export", "resize", "symbol:src/index.ts#scale"),
+        ("export", "hidden", "symbol:src/index.ts#hidden"),
         ("export", "scale", "symbol:src/index.ts#scale"),
         ("export", "load", "symbol:src/index.ts#load"),
         ("export", "single", "symbol:src/index.ts#single"),

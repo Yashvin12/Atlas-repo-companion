@@ -90,6 +90,7 @@ class _TypeScriptExtractor:
     def run(self) -> ParsedFile:
         self._visit_module(self.root)
         self._collect_cli_entries()
+        self._mark_named_exports()
         self.entries.sort(key=lambda item: (item["kind"], item["name"], item["line"]))
         return ParsedFile(
             path=self.path,
@@ -563,6 +564,16 @@ class _TypeScriptExtractor:
                 "line": node.start_point.row + 1,
             }
         )
+
+    def _mark_named_exports(self) -> None:
+        targets = {
+            entry["target"]
+            for entry in self.entries
+            if entry["kind"] == "export" and entry["target"]
+        }
+        for symbol in self.symbols:
+            if symbol["id"] in targets:
+                symbol["exported"] = True
 
     def _collect_calls(self, node, symbol_id: str) -> None:
         for child in node.named_children:
