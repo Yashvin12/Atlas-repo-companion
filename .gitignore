@@ -1,3 +1,11 @@
 # Agent Skills
 .agents/
 skills-lock.json
+
+# Python / uv local artifacts
+.venv/
+__pycache__/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
