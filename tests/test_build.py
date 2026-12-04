@@ -7,6 +7,7 @@ stdio. Atlas internals are never imported here.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
@@ -78,6 +79,16 @@ def test_build_defaults_to_cwd_and_writes_locked_layout(tmp_path):
     assert graph["atlas_version"] == "0.1.0"
     assert re.fullmatch(r"sha256:[0-9a-f]{64}", graph["source_sha"])
     assert re.fullmatch(r"sha256:[0-9a-f]{64}", graph["graph_hash"])
+    payload = {key: value for key, value in graph.items() if key != "graph_hash"}
+    expected = hashlib.sha256(
+        json.dumps(
+            payload,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+    ).hexdigest()
+    assert graph["graph_hash"] == f"sha256:{expected}"
     assert graph["shards"] == []
 
 
@@ -104,6 +115,7 @@ def test_python_fixture_records_files_symbols_entries_imports_and_calls(tmp_path
         "symbol:app.py#run",
     }
     imports = {record["module"]: record for record in app["imports"]}
+    assert "__future__" not in imports
     assert imports["util"]["resolved"] == "file:util.py"
     assert imports["util"]["names"] == ["Counter", "helper"]
     assert imports["fastapi"]["resolved"] is None
@@ -199,10 +211,13 @@ def test_python_click_and_argparse_entries(tmp_path):
         ("cli", "group", "symbol:app.py#group"),
         ("cli", "hello", "symbol:app.py#hello"),
         ("cli", "serve", "symbol:app.py#serve_cmd"),
+        ("route", "GET /items", "symbol:app.py#items"),
+        ("route", "POST /items", "symbol:app.py#items"),
+        ("route", "ROUTE /ping", "symbol:app.py#ping"),
     }
     assert {
         symbol["qualified_name"] for symbol in graph["symbols"]
-    } == {"hello", "group", "serve_cmd"}
+    } == {"hello", "group", "serve_cmd", "items", "ping"}
 
 
 def test_python_codemap_has_fixed_sections_chains_and_data_flow(tmp_path):
@@ -229,6 +244,10 @@ def test_python_codemap_has_fixed_sections_chains_and_data_flow(tmp_path):
 
     opaque = _section(text, "## Opaque files")
     assert "No Opaque Files" in opaque
+
+    topology = _section(text, "## Topology")
+    assert ".atlas" not in topology
+    assert "CODEMAP.md" not in topology
 
 
 def test_python_double_build_is_byte_identical_and_hygienic(tmp_path):

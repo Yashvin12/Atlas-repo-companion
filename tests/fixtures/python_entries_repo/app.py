@@ -1,6 +1,9 @@
 import argparse
 
 import click
+from flask import Flask
+
+app = Flask(__name__)
 
 
 @click.command()
@@ -15,6 +18,16 @@ def group() -> None:
 
 def serve_cmd() -> int:
     return 0
+
+
+@app.route("/items", methods=["POST", "GET"])
+def items() -> str:
+    return "ok"
+
+
+@app.route("/ping")
+def ping() -> str:
+    return "pong"
 
 
 parser = argparse.ArgumentParser()
