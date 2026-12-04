@@ -277,6 +277,7 @@ def _signature_lines(
                 f"{len(chunk)} signatures "
                 f"({first['path']}:{first['line']}-{last['path']}:{last['line']})"
             )
+            last_path = None
             continue
         for symbol in chunk:
             if symbol["path"] != last_path:
