@@ -29,8 +29,6 @@ EXPECTED_COMMANDS = {
     "export": "Assemble the OKF Bundle directory with llms.txt and Viewer.",
 }
 
-STUB_TICKETS = {"export": 8}
-
 
 def _run_cli(
     *args: str,
