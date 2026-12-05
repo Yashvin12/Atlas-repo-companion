@@ -1,8 +1,8 @@
 """Atlas command line interface.
 
-Only the command skeleton lives here for now. Each command is a stub that
-reports the ticket that will implement it, so the CLI contract (version, help
-and failure behaviour) can be relied on before the features land.
+`build` is implemented; the remaining commands are stubs that report the
+ticket that will implement them, so the CLI contract (version, help and
+failure behaviour) can be relied on before the features land.
 """
 
 from __future__ import annotations
@@ -76,12 +76,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command")
     for command in COMMANDS:
-        subparsers.add_parser(
+        subparser = subparsers.add_parser(
             command.name,
             help=command.description,
             description=command.description,
             formatter_class=_formatter,
         )
+        if command.name == "build":
+            subparser.add_argument(
+                "path",
+                nargs="?",
+                default=".",
+                help="repository root directory (default: .)",
+            )
     return parser
 
 
@@ -92,6 +99,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command is None:
         parser.print_help()
         return 0
+
+    if args.command == "build":
+        from atlas.build import run_build
+
+        return run_build(args.path)
 
     command = next((item for item in COMMANDS if item.name == args.command), None)
     if command is None:

@@ -68,9 +68,18 @@ def test_unimplemented_command_is_a_clean_not_implemented_diagnostic(
 
 
 def test_unimplemented_commands_share_the_same_exit_code(atlas):
-    exit_codes = {atlas(command).returncode for command in EXPECTED_COMMANDS}
+    exit_codes = {atlas(command).returncode for command in STUB_TICKETS}
 
     assert exit_codes == {3}
+
+
+def test_build_help_documents_the_optional_path(atlas):
+    result = atlas("build", "--help")
+
+    assert result.returncode == 0
+    assert result.stderr == ""
+    assert "path" in result.stdout
+    assert "Build the Code Graph" in result.stdout
 
 
 DOCKER = shutil.which("docker")

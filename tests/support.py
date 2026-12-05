@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "tests" / "fixtures"
 
 EXPECTED_VERSION = "0.1.0"
 
@@ -26,20 +28,30 @@ EXPECTED_COMMANDS = {
     "export": "Assemble the OKF Bundle directory with llms.txt and Viewer.",
 }
 
-STUB_TICKETS = {"build": 3, "serve": 4, "check": 5, "slim": 7, "export": 8}
+STUB_TICKETS = {"serve": 4, "check": 5, "slim": 7, "export": 8}
 
 
-def run_atlas(*args: str) -> subprocess.CompletedProcess[str]:
+def run_atlas(
+    *args: str, cwd: Path | None = None
+) -> subprocess.CompletedProcess[str]:
     """Run the Atlas CLI as a user would: `python -m atlas ...`."""
 
     env = dict(os.environ)
     env["PYTHONPATH"] = str(ROOT)
     return subprocess.run(
         [sys.executable, "-m", "atlas", *args],
-        cwd=ROOT,
+        cwd=cwd or ROOT,
         capture_output=True,
         text=True,
         encoding="utf-8",
         env=env,
         check=False,
     )
+
+
+def copy_fixture(tmp_path: Path, name: str) -> Path:
+    """Copy a committed fixture repo so a build never writes into the repo."""
+
+    destination = tmp_path / name
+    shutil.copytree(FIXTURES / name, destination)
+    return destination
