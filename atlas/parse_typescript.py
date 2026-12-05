@@ -82,7 +82,7 @@ class _TypeScriptExtractor:
         self.symbols: list[dict] = []
         self.used_ids: set[str] = set()
         self.imports: list[ImportRecord] = []
-        self.bindings: dict[str, Binding] = {}
+        self.bindings: dict[str, list[Binding]] = {}
         self.calls: list[CallSite] = []
         self.entries: list[dict] = []
         self.top_level_ids: dict[str, str] = {}
@@ -119,6 +119,11 @@ class _TypeScriptExtractor:
             elif child.type in ("interface_declaration", "type_alias_declaration", "enum_declaration"):
                 continue
 
+    def _add_binding(self, local: str, binding: Binding) -> None:
+        bucket = self.bindings.setdefault(local, [])
+        if binding not in bucket:
+            bucket.append(binding)
+
     def _collect_import(self, node) -> None:
         source_node = node.child_by_field_name("source")
         if source_node is None:
@@ -133,7 +138,9 @@ class _TypeScriptExtractor:
             for child in clause.named_children:
                 if child.type == "identifier":
                     names.append("default")
-                    self.bindings[_text(child)] = Binding(module=module, name="default")
+                    self._add_binding(
+                        _text(child), Binding(module=module, name="default")
+                    )
                 elif child.type == "namespace_import":
                     identifier = next(
                         (
@@ -145,8 +152,9 @@ class _TypeScriptExtractor:
                     )
                     if identifier is not None:
                         names.append("*")
-                        self.bindings[_text(identifier)] = Binding(
-                            module=module, name=None, namespace=True
+                        self._add_binding(
+                            _text(identifier),
+                            Binding(module=module, name=None, namespace=True),
                         )
                 elif child.type == "named_imports":
                     for specifier in child.named_children:
@@ -159,8 +167,8 @@ class _TypeScriptExtractor:
                         alias = specifier.child_by_field_name("alias")
                         local = _text(alias) if alias is not None else imported
                         names.append(imported)
-                        self.bindings[local] = Binding(
-                            module=module, name=imported
+                        self._add_binding(
+                            local, Binding(module=module, name=imported)
                         )
         self.imports.append(
             ImportRecord(

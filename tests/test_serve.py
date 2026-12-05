@@ -10,7 +10,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 from tests.support import (
     EXPECTED_VERSION,
@@ -634,8 +638,9 @@ def test_malformed_shard_records_warn_and_are_ignored(tmp_path):
     assert structured(messages(result)[0])["count"] == 0
 
 
-def test_shard_paths_outside_the_locked_layout_warn_and_are_ignored(tmp_path):
-    root = built_python_repo(tmp_path)
+def _setup_outside_shard(
+    root: Path, shard_target: Path, shard_index_path: str
+) -> None:
     graph_path = root / ".atlas" / "graph.json"
     payload = json.loads(graph_path.read_text(encoding="utf-8"))
     record = dict(payload["symbols"][0])
@@ -647,7 +652,8 @@ def test_shard_paths_outside_the_locked_layout_warn_and_are_ignored(tmp_path):
             "path": "outside.py",
         }
     )
-    (root / "outside.json").write_text(
+    shard_target.parent.mkdir(parents=True, exist_ok=True)
+    shard_target.write_text(
         json.dumps(
             {
                 "schema_version": 1,
@@ -662,7 +668,7 @@ def test_shard_paths_outside_the_locked_layout_warn_and_are_ignored(tmp_path):
     payload["shards"] = [
         {
             "key": "signatures-9999",
-            "path": "outside.json",
+            "path": shard_index_path,
             "section": "signatures",
             "file": None,
             "records": 1,
@@ -672,6 +678,8 @@ def test_shard_paths_outside_the_locked_layout_warn_and_are_ignored(tmp_path):
         json.dumps(payload, indent=2) + "\n", encoding="utf-8"
     )
 
+
+def _assert_outside_shard_rejected(root: Path, shard_index_path: str) -> None:
     result = run_serve_session(
         [
             tool_call(
@@ -685,11 +693,126 @@ def test_shard_paths_outside_the_locked_layout_warn_and_are_ignored(tmp_path):
     assert result.returncode == 0, result.stderr
     warnings = [line for line in result.stderr.splitlines() if line.strip()]
     assert warnings == [
-        "atlas serve: warning: ignored shard outside the layout: outside.json"
+        f"atlas serve: warning: ignored shard outside the layout: {shard_index_path}"
     ]
     responses = messages(result)
     assert structured(responses[0])["found"] is False
     assert structured(responses[1])["found"] is True
+
+
+def test_shard_paths_outside_the_locked_layout_warn_and_are_ignored(tmp_path):
+    root = built_python_repo(tmp_path)
+    _setup_outside_shard(root, root / "outside.json", "outside.json")
+    _assert_outside_shard_rejected(root, "outside.json")
+
+
+def test_symlinked_shard_outside_the_layout_warns_and_is_ignored(tmp_path):
+    root = built_python_repo(tmp_path)
+    outside = tmp_path / "outside.json"
+    _setup_outside_shard(
+        root, outside, ".atlas/shards/signatures-9999.json"
+    )
+    shard = root / ".atlas" / "shards" / "signatures-9999.json"
+    shard.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        shard.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks require elevated privileges on this platform")
+
+    _assert_outside_shard_rejected(root, ".atlas/shards/signatures-9999.json")
+
+
+def test_linked_shard_subdirectory_outside_the_layout_warns_and_is_ignored(
+    tmp_path,
+):
+    root = built_python_repo(tmp_path)
+    outside_dir = tmp_path / "outside_dir"
+    _setup_outside_shard(
+        root,
+        outside_dir / "signatures-9999.json",
+        ".atlas/shards/escape/signatures-9999.json",
+    )
+    shards_dir = root / ".atlas" / "shards"
+    shards_dir.mkdir(parents=True, exist_ok=True)
+    link_dir = shards_dir / "escape"
+    if sys.platform == "win32":
+        linked = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link_dir), str(outside_dir)],
+            capture_output=True,
+            text=True,
+        )
+        if linked.returncode != 0:
+            pytest.skip(
+                "directory junctions require permission in this environment"
+            )
+    else:
+        try:
+            link_dir.symlink_to(outside_dir, target_is_directory=True)
+        except OSError:
+            pytest.skip("symlinks require elevated privileges on this platform")
+
+    _assert_outside_shard_rejected(
+        root, ".atlas/shards/escape/signatures-9999.json"
+    )
+
+
+def test_serve_resolves_and_traverses_conditional_python_imports(tmp_path):
+    root = tmp_path / "conditional_serve_repo"
+    root.mkdir()
+    (root / "primary.py").write_text(
+        "def fast_step() -> int:\n    return 1\n", encoding="utf-8"
+    )
+    (root / "fallback.py").write_text(
+        "def slow_step() -> int:\n    return 2\n", encoding="utf-8"
+    )
+    (root / "local_helper.py").write_text(
+        "def assist() -> int:\n    return 3\n", encoding="utf-8"
+    )
+    (root / "app.py").write_text(
+        "try:\n"
+        "    from primary import fast_step\n"
+        "except ImportError:\n"
+        "    from fallback import slow_step\n\n"
+        "try:\n"
+        "    import local_helper as helper\n"
+        "except ImportError:\n"
+        "    import missing_helper as helper\n\n\n"
+        "def run_primary() -> None:\n"
+        "    fast_step()\n"
+        "    helper.assist()\n\n\n"
+        "def run_fallback() -> None:\n"
+        "    slow_step()\n",
+        encoding="utf-8",
+    )
+
+    build = run_atlas("build", cwd=root)
+    assert build.returncode == 0, build.stderr
+
+    result = run_serve_session(
+        [
+            tool_call(1, "resolve_symbol", {"query": "slow_step"}),
+            tool_call(2, "get_callees", {"symbol": "run_primary", "depth": 1}),
+            tool_call(3, "get_callees", {"symbol": "run_fallback", "depth": 1}),
+        ],
+        cwd=root,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    resolved, primary_callees, fallback_callees = (
+        structured(item) for item in messages(result)
+    )
+    assert resolved["found"] is True
+    assert resolved["symbol"]["id"] == "symbol:fallback.py#slow_step"
+    assert {node["id"] for node in primary_callees["nodes"]} == {
+        "symbol:app.py#run_primary",
+        "symbol:primary.py#fast_step",
+        "symbol:local_helper.py#assist",
+    }
+    assert {node["id"] for node in fallback_callees["nodes"]} == {
+        "symbol:app.py#run_fallback",
+        "symbol:fallback.py#slow_step",
+    }
 
 
 def test_missing_or_bad_shards_warn_but_graph_still_serves(tmp_path):

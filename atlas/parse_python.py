@@ -81,7 +81,7 @@ class _PythonExtractor:
         self.symbols: list[dict] = []
         self.used_ids: set[str] = set()
         self.imports: list[ImportRecord] = []
-        self.bindings: dict[str, Binding] = {}
+        self.bindings: dict[str, list[Binding]] = {}
         self.calls: list[CallSite] = []
         self.entries: list[dict] = []
         self.all_names: set[str] = set()
@@ -122,6 +122,8 @@ class _PythonExtractor:
                 "try_statement",
                 "with_statement",
                 "block",
+                "elif_clause",
+                "except_clause",
                 "else_clause",
                 "finally_clause",
             }:
@@ -170,6 +172,11 @@ class _PythonExtractor:
             elif factory in ROUTE_FACTORIES:
                 self.route_objects.add(left_text)
 
+    def _add_binding(self, local: str, binding: Binding) -> None:
+        bucket = self.bindings.setdefault(local, [])
+        if binding not in bucket:
+            bucket.append(binding)
+
     def _collect_import(self, node) -> None:
         if node.type == "import_statement":
             for imported in node.children_by_field_name("name"):
@@ -184,7 +191,7 @@ class _PythonExtractor:
                         local = _text(alias)
                 if module == "__future__":
                     continue
-                self.bindings[local] = Binding(module=module, namespace=True)
+                self._add_binding(local, Binding(module=module, namespace=True))
                 self.imports.append(
                     ImportRecord(
                         module=module,
@@ -212,7 +219,7 @@ class _PythonExtractor:
                 if alias is not None:
                     local = _text(alias)
             imported_names.append(imported_text)
-            self.bindings[local] = Binding(module=module, name=imported_text)
+            self._add_binding(local, Binding(module=module, name=imported_text))
         wildcard = any(child.type == "wildcard_import" for child in node.named_children)
         if wildcard:
             imported_names.append("*")

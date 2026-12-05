@@ -67,7 +67,7 @@ class ParsedFile:
     unparseable: bool = False
     reason: str | None = None
     imports: list[ImportRecord] = field(default_factory=list)
-    bindings: dict[str, Binding] = field(default_factory=dict)
+    bindings: dict[str, list[Binding]] = field(default_factory=dict)
     symbols: list[dict] = field(default_factory=list)
     calls: list[CallSite] = field(default_factory=list)
     entries: list[dict] = field(default_factory=list)
@@ -241,3 +241,15 @@ def graph_hash(graph: dict) -> str:
 def pretty_json(value: object) -> bytes:
     text = json.dumps(value, sort_keys=True, indent=2, ensure_ascii=False)
     return (text + "\n").encode("utf-8")
+
+
+def shard_payload(shard: dict) -> dict:
+    """Return the canonical on-disk payload for one Graph Shard."""
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "key": shard["key"],
+        "section": shard["section"],
+        "file": shard["file"],
+        "records": shard["records"],
+    }
