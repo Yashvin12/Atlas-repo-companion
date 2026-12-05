@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "repos": {
+    "typer": {
+      "name": "typer",
+      "upstream": "fastapi/typer",
+      "url": "https://github.com/fastapi/typer",
+      "language": "python",
+      "sha": "ee53314c1a832640a440b857f74d3f886ca521d5",
+      "atlas_build": {
+        "exit_code": 0,
+        "files": 654,
+        "symbols": 2501,
+        "entries": 360,
+        "graph_shards": 30,
+        "codemap_capped": true,
+        "opaque_files": 9,
+        "unparseable_files": 0,
+        "graph_hash": "sha256:668af6bc0cb8b944795cbdc375bbf614793ab34603cbb319faddf685f2d7e6a6"
+      },
+      "atlas_check": {
+        "exit_code": 0,
+        "status": "ok (paths, signatures, triggers, drift)"
+      }
+    },
+    "zod": {
+      "name": "zod",
+      "upstream": "colinhacks/zod",
+      "url": "https://github.com/colinhacks/zod",
+      "language": "typescript",
+      "sha": "9758cb66f47e82328f80ca59974dad0707f9ed48",
+      "atlas_build": {
+        "exit_code": 0,
+        "files": 536,
+        "symbols": 1335,
+        "entries": 1506,
+        "graph_shards": 18,
+        "codemap_capped": true,
+        "opaque_files": 15,
+        "unparseable_files": 4,
+        "opaque_warnings": true,
+        "graph_hash": "sha256:26d9b5f4f31ca3ed8987d28773cd9ec03b0fb43e93f2a9bf70763f3c7a59a397"
+      },
+      "atlas_check": {
+        "exit_code": 0,
+        "status": "ok (paths, signatures, triggers, drift)"
+      }
+    },
+    "hono": {
+      "name": "hono",
+      "upstream": "honojs/hono",
+      "url": "https://github.com/honojs/hono",
+      "language": "typescript",
+      "sha": "717dc17cb80bff270ddc557614fe3c3e1b916a1f",
+      "fallback_for": "mkdocs-material",
+      "fallback_reason": "ADR-0006 fallback: mkdocs-material failed atlas build inspection (CODEMAP.md topology tree exceeded the 2,000-line / 60 KB cap across 15,241 files). hono was selected over click because typer already vendors _click (typer/_click/), whereas hono contributes distinct TypeScript/JavaScript middleware, JSX, and router patterns.",
+      "atlas_build": {
+        "exit_code": 0,
+        "files": 455,
+        "symbols": 797,
+        "entries": 944,
+        "graph_shards": 12,
+        "codemap_capped": true,
+        "opaque_files": 9,
+        "unparseable_files": 8,
+        "opaque_warnings": true,
+        "graph_hash": "sha256:4da96f0e83d8c21965d18e73943e96031a273c9525d871e975daec1f0d554b91"
+      },
+      "atlas_check": {
+        "exit_code": 0,
+        "status": "ok (paths, signatures, triggers, drift)"
+      }
+    }
+  },
+  "fallback": {
+    "adr": "docs/adr/0006-demo-repo-slate.md",
+    "from": "mkdocs-material",
+    "to": "hono",
+    "rejection_metrics": {
+      "upstream": "squidfunk/mkdocs-material",
+      "url": "https://github.com/squidfunk/mkdocs-material",
+      "sha": "bcc3f28764178139b4cee96b9fb0c2ccd9bf2bd2",
+      "total_files": 15241,
+      "svg_files": 14347,
+      "atlas_build_exit_code": 1,
+      "error": "atlas build: CODEMAP.md cannot fit within the line/byte cap",
+      "reason": "Topology tree exceeds 2,000-line / 60 KB cap."
+    },
+    "selection_rationale": "hono chosen over click because typer already vendors _click (typer/_click/); hono provides distinct TS/JS middleware, JSX, and router patterns."
+  }
+}

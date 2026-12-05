@@ -1,0 +1,829 @@
+{
+  "schema_version": 1,
+  "tasks": [
+    {
+      "id": "typer-01",
+      "repo": "typer",
+      "repo_sha": "ee53314c1a832640a440b857f74d3f886ca521d5",
+      "category": "call_chain",
+      "start_entry": {
+        "id": "entry:cli:docs",
+        "name": "docs",
+        "kind": "cli",
+        "target": "symbol:typer/cli.py#docs",
+        "path": "typer/cli.py",
+        "line": 278
+      },
+      "question": "Starting from the `docs` CLI Entry (`typer/cli.py`), trace the call-chain through `get_typer_from_state` to the helper that extracts a `Typer` instance from an imported module.",
+      "expected_evidence": {
+        "kind": "call_chain",
+        "call_chain": [
+          "symbol:typer/cli.py#docs",
+          "symbol:typer/cli.py#get_typer_from_state",
+          "symbol:typer/cli.py#get_typer_from_module"
+        ],
+        "symbols": [
+          "symbol:typer/cli.py#get_typer_from_module"
+        ],
+        "file_paths": [
+          "typer/cli.py"
+        ]
+      }
+    },
+    {
+      "id": "typer-02",
+      "repo": "typer",
+      "repo_sha": "ee53314c1a832640a440b857f74d3f886ca521d5",
+      "category": "call_chain",
+      "start_entry": {
+        "id": "entry:cli:docs",
+        "name": "docs",
+        "kind": "cli",
+        "target": "symbol:typer/cli.py#docs",
+        "path": "typer/cli.py",
+        "line": 278
+      },
+      "question": "Starting from the `docs` CLI Entry (`typer/cli.py`), trace the call-chain through `get_docs_for_click` to the HTML-stripping helper it invokes.",
+      "expected_evidence": {
+        "kind": "call_chain",
+        "call_chain": [
+          "symbol:typer/cli.py#docs",
+          "symbol:typer/cli.py#get_docs_for_click",
+          "symbol:typer/cli.py#_parse_html"
+        ],
+        "symbols": [
+          "symbol:typer/cli.py#_parse_html"
+        ],
+        "file_paths": [
+          "typer/cli.py"
+        ]
+      }
+    },
+    {
+      "id": "typer-03",
+      "repo": "typer",
+      "repo_sha": "ee53314c1a832640a440b857f74d3f886ca521d5",
+      "category": "symbol",
+      "start_entry": {
+        "id": "entry:cli:docs",
+        "name": "docs",
+        "kind": "cli",
+        "target": "symbol:typer/cli.py#docs",
+        "path": "typer/cli.py",
+        "line": 278
+      },
+      "question": "Starting from the `docs` CLI Entry (`typer/cli.py`), find the cross-file method called directly by `docs` to look up subcommands on a `TyperGroup`.",
+      "expected_evidence": {
+        "kind": "symbol",
+        "symbols": [
+          "symbol:typer/core.py#TyperGroup.get_command"
+        ],
+        "file_paths": [
+          "typer/core.py"
+        ]
+      }
+    },
+    {
+      "id": "typer-04",
+      "repo": "typer",
+      "repo_sha": "ee53314c1a832640a440b857f74d3f886ca521d5",
+      "category": "signature",
+      "start_entry": {
+        "id": "entry:cli:docs",
+        "name": "docs",
+        "kind": "cli",
+        "target": "symbol:typer/cli.py#docs",
+        "path": "typer/cli.py",
+        "line": 278
+      },
+      "question": "Starting from the `docs` CLI Entry (`typer/cli.py`), find `get_docs_for_click` and return its exact function signature.",
+      "expected_evidence": {
+        "kind": "signature",
+        "symbols": [
+          "symbol:typer/cli.py#get_docs_for_click"
+        ],
+        "file_paths": [
+          "typer/cli.py"
+        ],
+        "signatures": {
+          "symbol:typer/cli.py#get_docs_for_click": "def get_docs_for_click( *, obj: Command, ctx: typer.Context, indent: int = 0, name: str = \"\", call_prefix: str = \"\", title: str | None = None, ) -> str"
+        }
+      }
+    },
+    {
+      "id": "typer-05",
+      "repo": "typer",
+      "repo_sha": "ee53314c1a832640a440b857f74d3f886ca521d5",
+      "category": "call_chain",
+      "start_entry": {
+        "id": "entry:cli:prepare",
+        "name": "prepare",
+        "kind": "cli",
+        "target": "symbol:scripts/prepare_release.py#prepare",
+        "path": "scripts/prepare_release.py",
+        "line": 97
+      },
+      "question": "Starting from the `prepare` CLI Entry (`scripts/prepare_release.py`), trace the 2-hop call-chain through `bump_version` to the version string parser.",
+      "expected_evidence": {
+        "kind": "call_chain",
+        "call_chain": [
+          "symbol:scripts/prepare_release.py#prepare",
+          "symbol:scripts/prepare_release.py#bump_version",
+          "symbol:scripts/prepare_release.py#parse_version"
+        ],
+        "symbols": [
+          "symbol:scripts/prepare_release.py#parse_version"
+        ],
+        "file_paths": [
+          "scripts/prepare_release.py"
+        ]
+      }
+    },
+    {
+      "id": "typer-06",
+      "repo": "typer",
+      "repo_sha": "ee53314c1a832640a440b857f74d3f886ca521d5",
+      "category": "signature",
+      "start_entry": {
+        "id": "entry:cli:current_version",
+        "name": "current_version",
+        "kind": "cli",
+        "target": "symbol:scripts/prepare_release.py#current_version",
+        "path": "scripts/prepare_release.py",
+        "line": 159
+      },
+      "question": "Starting from the `current_version` CLI Entry (`scripts/prepare_release.py`), find the helper it calls to read the version string and report its exact signature.",
+      "expected_evidence": {
+        "kind": "signature",
+        "symbols": [
+          "symbol:scripts/prepare_release.py#get_current_version"
+        ],
+        "file_paths": [
+          "scripts/prepare_release.py"
+        ],
+        "signatures": {
+          "symbol:scripts/prepare_release.py#get_current_version": "def get_current_version(content: str, version_file: Path) -> str"
+        }
+      }
+    },
+    {
+      "id": "typer-07",
+      "repo": "typer",
+      "repo_sha": "ee53314c1a832640a440b857f74d3f886ca521d5",
+      "category": "symbol",
+      "start_entry": {
+        "id": "entry:cli:release_notes",
+        "name": "release_notes",
+        "kind": "cli",
+        "target": "symbol:scripts/prepare_release.py#release_notes",
+        "path": "scripts/prepare_release.py",
+        "line": 176
+      },
+      "question": "Starting from the `release_notes` CLI Entry (`scripts/prepare_release.py`), identify the two helper symbols it directly calls.",
+      "expected_evidence": {
+        "kind": "symbol",
+        "symbols": [
+          "symbol:scripts/prepare_release.py#get_current_version",
+          "symbol:scripts/prepare_release.py#get_release_notes_body"
+        ],
+        "file_paths": [
+          "scripts/prepare_release.py"
+        ]
+      }
+    },
+    {
+      "id": "typer-08",
+      "repo": "typer",
+      "repo_sha": "ee53314c1a832640a440b857f74d3f886ca521d5",
+      "category": "symbol",
+      "start_entry": {
+        "id": "entry:export:all_literal_values",
+        "name": "all_literal_values",
+        "kind": "export",
+        "target": "symbol:typer/_typing.py#all_literal_values",
+        "path": "typer/_typing.py",
+        "line": 22
+      },
+      "question": "Starting from the `all_literal_values` export Entry (`typer/_typing.py`), identify the two helper functions it calls to check and extract literal values.",
+      "expected_evidence": {
+        "kind": "symbol",
+        "symbols": [
+          "symbol:typer/_typing.py#is_literal_type",
+          "symbol:typer/_typing.py#literal_values"
+        ],
+        "file_paths": [
+          "typer/_typing.py"
+        ]
+      }
+    },
+    {
+      "id": "typer-09",
+      "repo": "typer",
+      "repo_sha": "ee53314c1a832640a440b857f74d3f886ca521d5",
+      "category": "signature",
+      "start_entry": {
+        "id": "entry:cli:generate_readme",
+        "name": "generate_readme",
+        "kind": "cli",
+        "target": "symbol:scripts/docs.py#generate_readme",
+        "path": "scripts/docs.py",
+        "line": 45
+      },
+      "question": "Starting from the `generate_readme` CLI Entry (`scripts/docs.py`), locate `generate_readme_content` and report its exact signature.",
+      "expected_evidence": {
+        "kind": "signature",
+        "symbols": [
+          "symbol:scripts/docs.py#generate_readme_content"
+        ],
+        "file_paths": [
+          "scripts/docs.py"
+        ],
+        "signatures": {
+          "symbol:scripts/docs.py#generate_readme_content": "def generate_readme_content() -> str"
+        }
+      }
+    },
+    {
+      "id": "typer-10",
+      "repo": "typer",
+      "repo_sha": "ee53314c1a832640a440b857f74d3f886ca521d5",
+      "category": "symbol",
+      "start_entry": {
+        "id": "entry:export:is_literal_type",
+        "name": "is_literal_type",
+        "kind": "export",
+        "target": "symbol:typer/_typing.py#is_literal_type",
+        "path": "typer/_typing.py",
+        "line": 22
+      },
+      "question": "Starting from the `is_literal_type` export Entry (`typer/_typing.py`), identify the direct caller in `typer/_adapters.py` that builds leaf type adapters.",
+      "expected_evidence": {
+        "kind": "symbol",
+        "symbols": [
+          "symbol:typer/_adapters.py#build_leaf_adapter"
+        ],
+        "file_paths": [
+          "typer/_adapters.py"
+        ]
+      }
+    },
+    {
+      "id": "zod-01",
+      "repo": "zod",
+      "repo_sha": "9758cb66f47e82328f80ca59974dad0707f9ed48",
+      "category": "call_chain",
+      "start_entry": {
+        "id": "entry:export:compile@packages/zod/src/v4/core/compile.ts:130",
+        "name": "compile",
+        "kind": "export",
+        "target": "symbol:packages/zod/src/v4/core/compile.ts#compile",
+        "path": "packages/zod/src/v4/core/compile.ts",
+        "line": 130
+      },
+      "question": "Starting from the `compile` export Entry (`packages/zod/src/v4/core/compile.ts`), trace the 3-hop call-chain through `compileFn` and `isRecursiveSchema` to `isRecursive`.",
+      "expected_evidence": {
+        "kind": "call_chain",
+        "call_chain": [
+          "symbol:packages/zod/src/v4/core/compile.ts#compile",
+          "symbol:packages/zod/src/v4/core/compile.ts#compileFn",
+          "symbol:packages/zod/src/v4/core/memoizer.ts#isRecursiveSchema",
+          "symbol:packages/zod/src/v4/core/memoizer.ts#isRecursive"
+        ],
+        "symbols": [
+          "symbol:packages/zod/src/v4/core/memoizer.ts#isRecursive"
+        ],
+        "file_paths": [
+          "packages/zod/src/v4/core/compile.ts",
+          "packages/zod/src/v4/core/memoizer.ts"
+        ]
+      }
+    },
+    {
+      "id": "zod-02",
+      "repo": "zod",
+      "repo_sha": "9758cb66f47e82328f80ca59974dad0707f9ed48",
+      "category": "call_chain",
+      "start_entry": {
+        "id": "entry:export:_decode",
+        "name": "_decode",
+        "kind": "export",
+        "target": "symbol:packages/zod/src/v4/core/parse.ts#_decode",
+        "path": "packages/zod/src/v4/core/parse.ts",
+        "line": 216
+      },
+      "question": "Starting from the `_decode` export Entry (`packages/zod/src/v4/core/parse.ts`), trace the 3-hop call-chain through `_parse` and `finalizeIssue` to `unwrapMessage`.",
+      "expected_evidence": {
+        "kind": "call_chain",
+        "call_chain": [
+          "symbol:packages/zod/src/v4/core/parse.ts#_decode",
+          "symbol:packages/zod/src/v4/core/parse.ts#_parse",
+          "symbol:packages/zod/src/v4/core/util.ts#finalizeIssue",
+          "symbol:packages/zod/src/v4/core/util.ts#unwrapMessage"
+        ],
+        "symbols": [
+          "symbol:packages/zod/src/v4/core/util.ts#unwrapMessage"
+        ],
+        "file_paths": [
+          "packages/zod/src/v4/core/parse.ts",
+          "packages/zod/src/v4/core/util.ts"
+        ]
+      }
+    },
+    {
+      "id": "zod-03",
+      "repo": "zod",
+      "repo_sha": "9758cb66f47e82328f80ca59974dad0707f9ed48",
+      "category": "call_chain",
+      "start_entry": {
+        "id": "entry:export:extend",
+        "name": "extend",
+        "kind": "export",
+        "target": "symbol:packages/zod/src/v4/core/util.ts#extend",
+        "path": "packages/zod/src/v4/core/util.ts",
+        "line": 816
+      },
+      "question": "Starting from the `extend` export Entry (`packages/zod/src/v4/core/util.ts`), trace the 2-hop call-chain through `isPlainObject` to `isObject`.",
+      "expected_evidence": {
+        "kind": "call_chain",
+        "call_chain": [
+          "symbol:packages/zod/src/v4/core/util.ts#extend",
+          "symbol:packages/zod/src/v4/core/util.ts#isPlainObject",
+          "symbol:packages/zod/src/v4/core/util.ts#isObject"
+        ],
+        "symbols": [
+          "symbol:packages/zod/src/v4/core/util.ts#isObject"
+        ],
+        "file_paths": [
+          "packages/zod/src/v4/core/util.ts"
+        ]
+      }
+    },
+    {
+      "id": "zod-04",
+      "repo": "zod",
+      "repo_sha": "9758cb66f47e82328f80ca59974dad0707f9ed48",
+      "category": "symbol",
+      "start_entry": {
+        "id": "entry:export:toJSONSchema@packages/zod/src/v4/core/json-schema-processors.ts:906",
+        "name": "toJSONSchema",
+        "kind": "export",
+        "target": "symbol:packages/zod/src/v4/core/json-schema-processors.ts#toJSONSchema",
+        "path": "packages/zod/src/v4/core/json-schema-processors.ts",
+        "line": 906
+      },
+      "question": "Starting from the `toJSONSchema` export Entry (`packages/zod/src/v4/core/json-schema-processors.ts`), identify the `processSchema` and `finalize` symbols it calls in `to-json-schema.ts`.",
+      "expected_evidence": {
+        "kind": "symbol",
+        "symbols": [
+          "symbol:packages/zod/src/v4/core/to-json-schema.ts#processSchema",
+          "symbol:packages/zod/src/v4/core/to-json-schema.ts#finalize"
+        ],
+        "file_paths": [
+          "packages/zod/src/v4/core/to-json-schema.ts"
+        ]
+      }
+    },
+    {
+      "id": "zod-05",
+      "repo": "zod",
+      "repo_sha": "9758cb66f47e82328f80ca59974dad0707f9ed48",
+      "category": "signature",
+      "start_entry": {
+        "id": "entry:export:compile@packages/zod/src/v4/core/compile.ts:130",
+        "name": "compile",
+        "kind": "export",
+        "target": "symbol:packages/zod/src/v4/core/compile.ts#compile",
+        "path": "packages/zod/src/v4/core/compile.ts",
+        "line": 130
+      },
+      "question": "Starting from the `compile` export Entry (`packages/zod/src/v4/core/compile.ts`), locate `compileFn` and report its exact signature.",
+      "expected_evidence": {
+        "kind": "signature",
+        "symbols": [
+          "symbol:packages/zod/src/v4/core/compile.ts#compileFn"
+        ],
+        "file_paths": [
+          "packages/zod/src/v4/core/compile.ts"
+        ],
+        "signatures": {
+          "symbol:packages/zod/src/v4/core/compile.ts#compileFn": "export function compileFn(schema: T, options?: CompileFnOptions): CompiledFn<core.output<T>>"
+        }
+      }
+    },
+    {
+      "id": "zod-06",
+      "repo": "zod",
+      "repo_sha": "9758cb66f47e82328f80ca59974dad0707f9ed48",
+      "category": "signature",
+      "start_entry": {
+        "id": "entry:export:_catch",
+        "name": "_catch",
+        "kind": "export",
+        "target": "symbol:packages/zod/src/v4/core/api.ts#_catch",
+        "path": "packages/zod/src/v4/core/api.ts",
+        "line": 1563
+      },
+      "question": "Starting from the `_catch` export Entry (`packages/zod/src/v4/core/api.ts`), find `constantCatch` in `packages/zod/src/v4/core/util.ts` and report its exact signature.",
+      "expected_evidence": {
+        "kind": "signature",
+        "symbols": [
+          "symbol:packages/zod/src/v4/core/util.ts#constantCatch"
+        ],
+        "file_paths": [
+          "packages/zod/src/v4/core/util.ts"
+        ],
+        "signatures": {
+          "symbol:packages/zod/src/v4/core/util.ts#constantCatch": "export function constantCatch(value: T): () => T"
+        }
+      }
+    },
+    {
+      "id": "zod-07",
+      "repo": "zod",
+      "repo_sha": "9758cb66f47e82328f80ca59974dad0707f9ed48",
+      "category": "symbol",
+      "start_entry": {
+        "id": "entry:export:_coercedString",
+        "name": "_coercedString",
+        "kind": "export",
+        "target": "symbol:packages/zod/src/v4/core/api.ts#_coercedString",
+        "path": "packages/zod/src/v4/core/api.ts",
+        "line": 78
+      },
+      "question": "Starting from the `_coercedString` export Entry (`packages/zod/src/v4/core/api.ts`), identify the two functions it directly calls (`snapshotChecks` and `normalizeParams`).",
+      "expected_evidence": {
+        "kind": "symbol",
+        "symbols": [
+          "symbol:packages/zod/src/v4/core/api.ts#snapshotChecks",
+          "symbol:packages/zod/src/v4/core/util.ts#normalizeParams"
+        ],
+        "file_paths": [
+          "packages/zod/src/v4/core/api.ts",
+          "packages/zod/src/v4/core/util.ts"
+        ]
+      }
+    },
+    {
+      "id": "zod-08",
+      "repo": "zod",
+      "repo_sha": "9758cb66f47e82328f80ca59974dad0707f9ed48",
+      "category": "signature",
+      "start_entry": {
+        "id": "entry:export:fromJSONSchema@packages/zod/src/v4/classic/from-json-schema.ts:923",
+        "name": "fromJSONSchema",
+        "kind": "export",
+        "target": "symbol:packages/zod/src/v4/classic/from-json-schema.ts#fromJSONSchema",
+        "path": "packages/zod/src/v4/classic/from-json-schema.ts",
+        "line": 923
+      },
+      "question": "Starting from the `fromJSONSchema` export Entry (`packages/zod/src/v4/classic/from-json-schema.ts`), find `detectVersion` and report its exact signature.",
+      "expected_evidence": {
+        "kind": "signature",
+        "symbols": [
+          "symbol:packages/zod/src/v4/classic/from-json-schema.ts#detectVersion"
+        ],
+        "file_paths": [
+          "packages/zod/src/v4/classic/from-json-schema.ts"
+        ],
+        "signatures": {
+          "symbol:packages/zod/src/v4/classic/from-json-schema.ts#detectVersion": "function detectVersion(schema: JSONSchema.JSONSchema, defaultTarget?: JSONSchemaVersion): JSONSchemaVersion"
+        }
+      }
+    },
+    {
+      "id": "zod-09",
+      "repo": "zod",
+      "repo_sha": "9758cb66f47e82328f80ca59974dad0707f9ed48",
+      "category": "symbol",
+      "start_entry": {
+        "id": "entry:export:GitHubStarPill",
+        "name": "GitHubStarPill",
+        "kind": "export",
+        "target": "symbol:packages/docs/components/github-star-pill.tsx#GitHubStarPill",
+        "path": "packages/docs/components/github-star-pill.tsx",
+        "line": 28
+      },
+      "question": "Starting from the `GitHubStarPill` export Entry (`packages/docs/components/github-star-pill.tsx`), identify the loader function `fetchStars` and the `query` helper it calls in `packages/docs/loaders/stars.ts`.",
+      "expected_evidence": {
+        "kind": "symbol",
+        "symbols": [
+          "symbol:packages/docs/loaders/stars.ts#fetchStars",
+          "symbol:packages/docs/loaders/stars.ts#query"
+        ],
+        "file_paths": [
+          "packages/docs/loaders/stars.ts"
+        ]
+      }
+    },
+    {
+      "id": "zod-10",
+      "repo": "zod",
+      "repo_sha": "9758cb66f47e82328f80ca59974dad0707f9ed48",
+      "category": "signature",
+      "start_entry": {
+        "id": "entry:export:_decode",
+        "name": "_decode",
+        "kind": "export",
+        "target": "symbol:packages/zod/src/v4/core/parse.ts#_decode",
+        "path": "packages/zod/src/v4/core/parse.ts",
+        "line": 216
+      },
+      "question": "Starting from the `_decode` export Entry (`packages/zod/src/v4/core/parse.ts`), navigate to `finalizeIssue` in `packages/zod/src/v4/core/util.ts` and report its exact signature.",
+      "expected_evidence": {
+        "kind": "signature",
+        "symbols": [
+          "symbol:packages/zod/src/v4/core/util.ts#finalizeIssue"
+        ],
+        "file_paths": [
+          "packages/zod/src/v4/core/util.ts"
+        ],
+        "signatures": {
+          "symbol:packages/zod/src/v4/core/util.ts#finalizeIssue": "export function finalizeIssue( iss: errors.$ZodRawIssue, ctx: schemas.ParseContextInternal | undefined, config: $ZodConfig ): errors.$ZodIssue"
+        }
+      }
+    },
+    {
+      "id": "hono-01",
+      "repo": "hono",
+      "repo_sha": "717dc17cb80bff270ddc557614fe3c3e1b916a1f",
+      "category": "call_chain",
+      "start_entry": {
+        "id": "entry:export:cache",
+        "name": "cache",
+        "kind": "export",
+        "target": "symbol:src/middleware/cache/index.ts#cache",
+        "path": "src/middleware/cache/index.ts",
+        "line": 183
+      },
+      "question": "Starting from the `cache` export Entry (`src/middleware/cache/index.ts`), trace the 3-hop call-chain through `createQueryDigest` and `cloneRawRequest` to `HTTPException`.",
+      "expected_evidence": {
+        "kind": "call_chain",
+        "call_chain": [
+          "symbol:src/middleware/cache/index.ts#cache",
+          "symbol:src/middleware/cache/index.ts#createQueryDigest",
+          "symbol:src/request.ts#cloneRawRequest",
+          "symbol:src/http-exception.ts#HTTPException"
+        ],
+        "symbols": [
+          "symbol:src/http-exception.ts#HTTPException"
+        ],
+        "file_paths": [
+          "src/middleware/cache/index.ts",
+          "src/request.ts",
+          "src/http-exception.ts"
+        ]
+      }
+    },
+    {
+      "id": "hono-02",
+      "repo": "hono",
+      "repo_sha": "717dc17cb80bff270ddc557614fe3c3e1b916a1f",
+      "category": "call_chain",
+      "start_entry": {
+        "id": "entry:export:accepts",
+        "name": "accepts",
+        "kind": "export",
+        "target": "symbol:src/helper/accepts/accepts.ts#accepts",
+        "path": "src/helper/accepts/accepts.ts",
+        "line": 104
+      },
+      "question": "Starting from the `accepts` export Entry (`src/helper/accepts/accepts.ts`), trace the 3-hop call-chain through `parseAccept` and `getNextAcceptValue` to `consumeWhitespace`.",
+      "expected_evidence": {
+        "kind": "call_chain",
+        "call_chain": [
+          "symbol:src/helper/accepts/accepts.ts#accepts",
+          "symbol:src/utils/accept.ts#parseAccept",
+          "symbol:src/utils/accept.ts#getNextAcceptValue",
+          "symbol:src/utils/accept.ts#consumeWhitespace"
+        ],
+        "symbols": [
+          "symbol:src/utils/accept.ts#consumeWhitespace"
+        ],
+        "file_paths": [
+          "src/helper/accepts/accepts.ts",
+          "src/utils/accept.ts"
+        ]
+      }
+    },
+    {
+      "id": "hono-03",
+      "repo": "hono",
+      "repo_sha": "717dc17cb80bff270ddc557614fe3c3e1b916a1f",
+      "category": "call_chain",
+      "start_entry": {
+        "id": "entry:export:basicAuth",
+        "name": "basicAuth",
+        "kind": "export",
+        "target": "symbol:src/middleware/basic-auth/index.ts#basicAuth",
+        "path": "src/middleware/basic-auth/index.ts",
+        "line": 81
+      },
+      "question": "Starting from the `basicAuth` export Entry (`src/middleware/basic-auth/index.ts`), trace the 3-hop call-chain through `timingSafeEqual` and `timingSafeEqualString` to `constantTimeEqualString`.",
+      "expected_evidence": {
+        "kind": "call_chain",
+        "call_chain": [
+          "symbol:src/middleware/basic-auth/index.ts#basicAuth",
+          "symbol:src/utils/buffer.ts#timingSafeEqual",
+          "symbol:src/utils/buffer.ts#timingSafeEqualString",
+          "symbol:src/utils/buffer.ts#constantTimeEqualString"
+        ],
+        "symbols": [
+          "symbol:src/utils/buffer.ts#constantTimeEqualString"
+        ],
+        "file_paths": [
+          "src/middleware/basic-auth/index.ts",
+          "src/utils/buffer.ts"
+        ]
+      }
+    },
+    {
+      "id": "hono-04",
+      "repo": "hono",
+      "repo_sha": "717dc17cb80bff270ddc557614fe3c3e1b916a1f",
+      "category": "call_chain",
+      "start_entry": {
+        "id": "entry:export:cloneElement",
+        "name": "cloneElement",
+        "kind": "export",
+        "target": "symbol:src/jsx/base.ts#cloneElement",
+        "path": "src/jsx/base.ts",
+        "line": 520
+      },
+      "question": "Starting from the `cloneElement` export Entry (`src/jsx/base.ts`), trace the 3-hop call-chain through `jsx` and `jsxFn` to `createContext` in `src/jsx/context.ts`.",
+      "expected_evidence": {
+        "kind": "call_chain",
+        "call_chain": [
+          "symbol:src/jsx/base.ts#cloneElement",
+          "symbol:src/jsx/base.ts#jsx",
+          "symbol:src/jsx/base.ts#jsxFn",
+          "symbol:src/jsx/context.ts#createContext"
+        ],
+        "symbols": [
+          "symbol:src/jsx/context.ts#createContext"
+        ],
+        "file_paths": [
+          "src/jsx/base.ts",
+          "src/jsx/context.ts"
+        ]
+      }
+    },
+    {
+      "id": "hono-05",
+      "repo": "hono",
+      "repo_sha": "717dc17cb80bff270ddc557614fe3c3e1b916a1f",
+      "category": "symbol",
+      "start_entry": {
+        "id": "entry:export:basePath",
+        "name": "basePath",
+        "kind": "export",
+        "target": "symbol:src/helper/route/index.ts#basePath",
+        "path": "src/helper/route/index.ts",
+        "line": 107
+      },
+      "question": "Starting from the `basePath` export Entry (`src/helper/route/index.ts`), identify `splitRoutingPath` and the regex group extractor `extractGroupsFromPath` it calls in `src/utils/url.ts`.",
+      "expected_evidence": {
+        "kind": "symbol",
+        "symbols": [
+          "symbol:src/utils/url.ts#splitRoutingPath",
+          "symbol:src/utils/url.ts#extractGroupsFromPath"
+        ],
+        "file_paths": [
+          "src/utils/url.ts"
+        ]
+      }
+    },
+    {
+      "id": "hono-06",
+      "repo": "hono",
+      "repo_sha": "717dc17cb80bff270ddc557614fe3c3e1b916a1f",
+      "category": "symbol",
+      "start_entry": {
+        "id": "entry:export:basicAuth",
+        "name": "basicAuth",
+        "kind": "export",
+        "target": "symbol:src/middleware/basic-auth/index.ts#basicAuth",
+        "path": "src/middleware/basic-auth/index.ts",
+        "line": 81
+      },
+      "question": "Starting from the `basicAuth` export Entry (`src/middleware/basic-auth/index.ts`), trace through `auth` in `src/utils/basic-auth.ts` to the base64 decoding utility `decodeBase64` in `src/utils/encode.ts`.",
+      "expected_evidence": {
+        "kind": "symbol",
+        "symbols": [
+          "symbol:src/utils/basic-auth.ts#auth",
+          "symbol:src/utils/encode.ts#decodeBase64"
+        ],
+        "file_paths": [
+          "src/utils/basic-auth.ts",
+          "src/utils/encode.ts"
+        ]
+      }
+    },
+    {
+      "id": "hono-07",
+      "repo": "hono",
+      "repo_sha": "717dc17cb80bff270ddc557614fe3c3e1b916a1f",
+      "category": "symbol",
+      "start_entry": {
+        "id": "entry:export:bearerAuth",
+        "name": "bearerAuth",
+        "kind": "export",
+        "target": "symbol:src/middleware/bearer-auth/index.ts#bearerAuth",
+        "path": "src/middleware/bearer-auth/index.ts",
+        "line": 105
+      },
+      "question": "Starting from the `bearerAuth` export Entry (`src/middleware/bearer-auth/index.ts`), identify the `HTTPException` class and `timingSafeEqual` helper it invokes.",
+      "expected_evidence": {
+        "kind": "symbol",
+        "symbols": [
+          "symbol:src/http-exception.ts#HTTPException",
+          "symbol:src/utils/buffer.ts#timingSafeEqual"
+        ],
+        "file_paths": [
+          "src/http-exception.ts",
+          "src/utils/buffer.ts"
+        ]
+      }
+    },
+    {
+      "id": "hono-08",
+      "repo": "hono",
+      "repo_sha": "717dc17cb80bff270ddc557614fe3c3e1b916a1f",
+      "category": "signature",
+      "start_entry": {
+        "id": "entry:export:compress",
+        "name": "compress",
+        "kind": "export",
+        "target": "symbol:src/middleware/compress/index.ts#compress",
+        "path": "src/middleware/compress/index.ts",
+        "line": 72
+      },
+      "question": "Starting from the `compress` export Entry (`src/middleware/compress/index.ts`), locate `selectEncoding` and report its exact signature.",
+      "expected_evidence": {
+        "kind": "signature",
+        "symbols": [
+          "symbol:src/middleware/compress/index.ts#selectEncoding"
+        ],
+        "file_paths": [
+          "src/middleware/compress/index.ts"
+        ],
+        "signatures": {
+          "symbol:src/middleware/compress/index.ts#selectEncoding": "const selectEncoding = ( header: string | undefined, candidates: readonly Encoding[] ): Encoding | undefined =>"
+        }
+      }
+    },
+    {
+      "id": "hono-09",
+      "repo": "hono",
+      "repo_sha": "717dc17cb80bff270ddc557614fe3c3e1b916a1f",
+      "category": "signature",
+      "start_entry": {
+        "id": "entry:export:convertIPv6ToBinary",
+        "name": "convertIPv6ToBinary",
+        "kind": "export",
+        "target": "symbol:src/utils/ipaddr.ts#convertIPv6ToBinary",
+        "path": "src/utils/ipaddr.ts",
+        "line": 158
+      },
+      "question": "Starting from the `convertIPv6ToBinary` export Entry (`src/utils/ipaddr.ts`), locate `parseIPv4ToBinary` and report its exact signature.",
+      "expected_evidence": {
+        "kind": "signature",
+        "symbols": [
+          "symbol:src/utils/ipaddr.ts#parseIPv4ToBinary"
+        ],
+        "file_paths": [
+          "src/utils/ipaddr.ts"
+        ],
+        "signatures": {
+          "symbol:src/utils/ipaddr.ts#parseIPv4ToBinary": "const parseIPv4ToBinary = ( ipv4: string, start: number, end: number, onInvalid: () => never ): bigint =>"
+        }
+      }
+    },
+    {
+      "id": "hono-10",
+      "repo": "hono",
+      "repo_sha": "717dc17cb80bff270ddc557614fe3c3e1b916a1f",
+      "category": "signature",
+      "start_entry": {
+        "id": "entry:export:cache",
+        "name": "cache",
+        "kind": "export",
+        "target": "symbol:src/middleware/cache/index.ts#cache",
+        "path": "src/middleware/cache/index.ts",
+        "line": 183
+      },
+      "question": "Starting from the `cache` export Entry (`src/middleware/cache/index.ts`), follow `createQueryDigest` to `cloneRawRequest` in `src/request.ts` and report its exact signature.",
+      "expected_evidence": {
+        "kind": "signature",
+        "symbols": [
+          "symbol:src/request.ts#cloneRawRequest"
+        ],
+        "file_paths": [
+          "src/request.ts"
+        ],
+        "signatures": {
+          "symbol:src/request.ts#cloneRawRequest": "export const cloneRawRequest = async (req: HonoRequest): Promise<Request> =>"
+        }
+      }
+    }
+  ]
+}
