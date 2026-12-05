@@ -1,0 +1,18 @@
+name: "Atlas Check"
+description: "Run the Atlas 4-gate validator (paths, signatures, triggers, drift)."
+inputs:
+  path:
+    description: "Repository root directory"
+    required: false
+    default: "."
+  atlas-sha:
+    description: "Pinned Atlas git SHA"
+    required: false
+    default: "4f2a8c9e1d7b3a6f5e0c2d4b8a1f9e3c7d5b2a4f"
+runs:
+  using: "composite"
+  steps:
+    - name: Run atlas check
+      shell: bash
+      run: |
+        atlas check "${{ inputs.path }}"

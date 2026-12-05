@@ -82,7 +82,7 @@ def build_parser() -> argparse.ArgumentParser:
             description=command.description,
             formatter_class=_formatter,
         )
-        if command.name in ("build", "serve"):
+        if command.name in ("build", "serve", "check"):
             subparser.add_argument(
                 "path",
                 nargs="?",
@@ -109,6 +109,11 @@ def main(argv: list[str] | None = None) -> int:
         from atlas.serve import run_serve
 
         return run_serve(args.path)
+
+    if args.command == "check":
+        from atlas.check import run_check
+
+        return run_check(args.path)
 
     command = next((item for item in COMMANDS if item.name == args.command), None)
     if command is None:
