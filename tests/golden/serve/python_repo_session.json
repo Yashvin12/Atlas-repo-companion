@@ -1,0 +1,1031 @@
+{
+  "fixture": "python_repo",
+  "protocol_version": "2025-06-18",
+  "exchanges": [
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2025-06-18",
+          "capabilities": {},
+          "clientInfo": {
+            "name": "atlas-golden",
+            "version": "1.0"
+          }
+        }
+      },
+      "response": {
+        "id": 1,
+        "jsonrpc": "2.0",
+        "result": {
+          "capabilities": {
+            "tools": {
+              "listChanged": false
+            }
+          },
+          "protocolVersion": "2025-06-18",
+          "serverInfo": {
+            "name": "atlas",
+            "version": "0.1.0"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      },
+      "response": null
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "ping"
+      },
+      "response": {
+        "id": 2,
+        "jsonrpc": "2.0",
+        "result": {}
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/list"
+      },
+      "response": {
+        "id": 3,
+        "jsonrpc": "2.0",
+        "result": {
+          "tools": [
+            {
+              "annotations": {
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false,
+                "readOnlyHint": true
+              },
+              "description": "Resolve an exact symbol id, qualified name, or bare name to a Code Graph symbol.",
+              "inputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "query": {
+                    "description": "Exact symbol id, qualified name, or bare name.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "query"
+                ],
+                "type": "object"
+              },
+              "name": "resolve_symbol"
+            },
+            {
+              "annotations": {
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false,
+                "readOnlyHint": true
+              },
+              "description": "List the symbols that call a symbol, breadth-first up to the given depth (1-3).",
+              "inputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "depth": {
+                    "default": 1,
+                    "description": "Call depth, 1-3 (default 1).",
+                    "maximum": 3,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "symbol": {
+                    "description": "Exact symbol id, qualified name, or bare name.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "symbol"
+                ],
+                "type": "object"
+              },
+              "name": "get_callers"
+            },
+            {
+              "annotations": {
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false,
+                "readOnlyHint": true
+              },
+              "description": "List the symbols a symbol calls, breadth-first up to the given depth (1-3).",
+              "inputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "depth": {
+                    "default": 1,
+                    "description": "Call depth, 1-3 (default 1).",
+                    "maximum": 3,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "symbol": {
+                    "description": "Exact symbol id, qualified name, or bare name.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "symbol"
+                ],
+                "type": "object"
+              },
+              "name": "get_callees"
+            },
+            {
+              "annotations": {
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false,
+                "readOnlyHint": true
+              },
+              "description": "List every documented Entry grouped by kind with its target symbol.",
+              "inputSchema": {
+                "additionalProperties": false,
+                "properties": {},
+                "required": [],
+                "type": "object"
+              },
+              "name": "list_entries"
+            },
+            {
+              "annotations": {
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false,
+                "readOnlyHint": true
+              },
+              "description": "Search rendered signatures by case-sensitive substring or prefix.",
+              "inputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "mode": {
+                    "default": "substring",
+                    "description": "Match mode (default substring).",
+                    "enum": [
+                      "substring",
+                      "prefix"
+                    ],
+                    "type": "string"
+                  },
+                  "query": {
+                    "description": "Text to find in rendered signatures.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "query"
+                ],
+                "type": "object"
+              },
+              "name": "search_signatures"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "tools/call",
+        "params": {
+          "name": "resolve_symbol",
+          "arguments": {
+            "query": "symbol:app.py#run"
+          }
+        }
+      },
+      "response": {
+        "id": 4,
+        "jsonrpc": "2.0",
+        "result": {
+          "content": [
+            {
+              "text": "{\"found\":true,\"match\":\"id\",\"query\":\"symbol:app.py#run\",\"symbol\":{\"decorators\":[\"@cli.command()\"],\"end_line\":45,\"exported\":true,\"id\":\"symbol:app.py#run\",\"kind\":\"function\",\"line\":42,\"name\":\"run\",\"path\":\"app.py\",\"qualified_name\":\"run\",\"signature\":\"def run(count: int = 1) -> int\"}}",
+              "type": "text"
+            }
+          ],
+          "isError": false,
+          "structuredContent": {
+            "found": true,
+            "match": "id",
+            "query": "symbol:app.py#run",
+            "symbol": {
+              "decorators": [
+                "@cli.command()"
+              ],
+              "end_line": 45,
+              "exported": true,
+              "id": "symbol:app.py#run",
+              "kind": "function",
+              "line": 42,
+              "name": "run",
+              "path": "app.py",
+              "qualified_name": "run",
+              "signature": "def run(count: int = 1) -> int"
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "tools/call",
+        "params": {
+          "name": "resolve_symbol",
+          "arguments": {
+            "query": "Counter.increment"
+          }
+        }
+      },
+      "response": {
+        "id": 5,
+        "jsonrpc": "2.0",
+        "result": {
+          "content": [
+            {
+              "text": "{\"found\":true,\"match\":\"qualified_name\",\"query\":\"Counter.increment\",\"symbol\":{\"decorators\":[],\"end_line\":14,\"exported\":false,\"id\":\"symbol:util.py#Counter.increment\",\"kind\":\"method\",\"line\":12,\"name\":\"increment\",\"path\":\"util.py\",\"qualified_name\":\"Counter.increment\",\"signature\":\"async def increment(self, by: int = 1) -> int\"}}",
+              "type": "text"
+            }
+          ],
+          "isError": false,
+          "structuredContent": {
+            "found": true,
+            "match": "qualified_name",
+            "query": "Counter.increment",
+            "symbol": {
+              "decorators": [],
+              "end_line": 14,
+              "exported": false,
+              "id": "symbol:util.py#Counter.increment",
+              "kind": "method",
+              "line": 12,
+              "name": "increment",
+              "path": "util.py",
+              "qualified_name": "Counter.increment",
+              "signature": "async def increment(self, by: int = 1) -> int"
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 6,
+        "method": "tools/call",
+        "params": {
+          "name": "resolve_symbol",
+          "arguments": {
+            "query": "increment"
+          }
+        }
+      },
+      "response": {
+        "id": 6,
+        "jsonrpc": "2.0",
+        "result": {
+          "content": [
+            {
+              "text": "{\"found\":true,\"match\":\"name\",\"query\":\"increment\",\"symbol\":{\"decorators\":[],\"end_line\":14,\"exported\":false,\"id\":\"symbol:util.py#Counter.increment\",\"kind\":\"method\",\"line\":12,\"name\":\"increment\",\"path\":\"util.py\",\"qualified_name\":\"Counter.increment\",\"signature\":\"async def increment(self, by: int = 1) -> int\"}}",
+              "type": "text"
+            }
+          ],
+          "isError": false,
+          "structuredContent": {
+            "found": true,
+            "match": "name",
+            "query": "increment",
+            "symbol": {
+              "decorators": [],
+              "end_line": 14,
+              "exported": false,
+              "id": "symbol:util.py#Counter.increment",
+              "kind": "method",
+              "line": 12,
+              "name": "increment",
+              "path": "util.py",
+              "qualified_name": "Counter.increment",
+              "signature": "async def increment(self, by: int = 1) -> int"
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "resolve_symbol",
+          "arguments": {
+            "query": "does_not_exist"
+          }
+        }
+      },
+      "response": {
+        "id": 7,
+        "jsonrpc": "2.0",
+        "result": {
+          "content": [
+            {
+              "text": "{\"candidates\":[],\"found\":false,\"query\":\"does_not_exist\",\"reason\":\"not_found\"}",
+              "type": "text"
+            }
+          ],
+          "isError": false,
+          "structuredContent": {
+            "candidates": [],
+            "found": false,
+            "query": "does_not_exist",
+            "reason": "not_found"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 8,
+        "method": "tools/call",
+        "params": {
+          "name": "get_callers",
+          "arguments": {
+            "symbol": "run"
+          }
+        }
+      },
+      "response": {
+        "id": 8,
+        "jsonrpc": "2.0",
+        "result": {
+          "content": [
+            {
+              "text": "{\"depth\":1,\"direction\":\"callers\",\"edges\":[{\"depth\":1,\"from\":\"symbol:app.py#main\",\"line\":49,\"to\":\"symbol:app.py#run\"}],\"found\":true,\"nodes\":[{\"decorators\":[\"@cli.command()\"],\"depth\":0,\"end_line\":45,\"exported\":true,\"id\":\"symbol:app.py#run\",\"kind\":\"function\",\"line\":42,\"name\":\"run\",\"path\":\"app.py\",\"qualified_name\":\"run\",\"signature\":\"def run(count: int = 1) -> int\"},{\"decorators\":[],\"depth\":1,\"end_line\":49,\"exported\":false,\"id\":\"symbol:app.py#main\",\"kind\":\"function\",\"line\":48,\"name\":\"main\",\"path\":\"app.py\",\"qualified_name\":\"main\",\"signature\":\"def main() -> int\"}],\"query\":\"run\",\"symbol\":{\"decorators\":[\"@cli.command()\"],\"end_line\":45,\"exported\":true,\"id\":\"symbol:app.py#run\",\"kind\":\"function\",\"line\":42,\"name\":\"run\",\"path\":\"app.py\",\"qualified_name\":\"run\",\"signature\":\"def run(count: int = 1) -> int\"},\"truncated\":false}",
+              "type": "text"
+            }
+          ],
+          "isError": false,
+          "structuredContent": {
+            "depth": 1,
+            "direction": "callers",
+            "edges": [
+              {
+                "depth": 1,
+                "from": "symbol:app.py#main",
+                "line": 49,
+                "to": "symbol:app.py#run"
+              }
+            ],
+            "found": true,
+            "nodes": [
+              {
+                "decorators": [
+                  "@cli.command()"
+                ],
+                "depth": 0,
+                "end_line": 45,
+                "exported": true,
+                "id": "symbol:app.py#run",
+                "kind": "function",
+                "line": 42,
+                "name": "run",
+                "path": "app.py",
+                "qualified_name": "run",
+                "signature": "def run(count: int = 1) -> int"
+              },
+              {
+                "decorators": [],
+                "depth": 1,
+                "end_line": 49,
+                "exported": false,
+                "id": "symbol:app.py#main",
+                "kind": "function",
+                "line": 48,
+                "name": "main",
+                "path": "app.py",
+                "qualified_name": "main",
+                "signature": "def main() -> int"
+              }
+            ],
+            "query": "run",
+            "symbol": {
+              "decorators": [
+                "@cli.command()"
+              ],
+              "end_line": 45,
+              "exported": true,
+              "id": "symbol:app.py#run",
+              "kind": "function",
+              "line": 42,
+              "name": "run",
+              "path": "app.py",
+              "qualified_name": "run",
+              "signature": "def run(count: int = 1) -> int"
+            },
+            "truncated": false
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 9,
+        "method": "tools/call",
+        "params": {
+          "name": "get_callees",
+          "arguments": {
+            "symbol": "run",
+            "depth": 2
+          }
+        }
+      },
+      "response": {
+        "id": 9,
+        "jsonrpc": "2.0",
+        "result": {
+          "content": [
+            {
+              "text": "{\"depth\":2,\"direction\":\"callees\",\"edges\":[{\"depth\":1,\"from\":\"symbol:app.py#run\",\"line\":43,\"to\":\"symbol:app.py#add\"},{\"depth\":1,\"from\":\"symbol:app.py#run\",\"line\":44,\"to\":\"symbol:util.py#Counter\"},{\"depth\":1,\"from\":\"symbol:app.py#run\",\"line\":45,\"to\":\"symbol:app.py#level1\"},{\"depth\":2,\"from\":\"symbol:app.py#add\",\"line\":17,\"to\":\"symbol:util.py#helper\"},{\"depth\":2,\"from\":\"symbol:app.py#level1\",\"line\":33,\"to\":\"symbol:app.py#level2\"}],\"found\":true,\"nodes\":[{\"decorators\":[\"@cli.command()\"],\"depth\":0,\"end_line\":45,\"exported\":true,\"id\":\"symbol:app.py#run\",\"kind\":\"function\",\"line\":42,\"name\":\"run\",\"path\":\"app.py\",\"qualified_name\":\"run\",\"signature\":\"def run(count: int = 1) -> int\"},{\"decorators\":[],\"depth\":1,\"end_line\":17,\"exported\":true,\"id\":\"symbol:app.py#add\",\"kind\":\"function\",\"line\":16,\"name\":\"add\",\"path\":\"app.py\",\"qualified_name\":\"add\",\"signature\":\"def add(a: int, b: int) -> int\"},{\"decorators\":[],\"depth\":1,\"end_line\":14,\"exported\":false,\"id\":\"symbol:util.py#Counter\",\"kind\":\"class\",\"line\":8,\"name\":\"Counter\",\"path\":\"util.py\",\"qualified_name\":\"Counter\",\"signature\":\"class Counter\"},{\"decorators\":[],\"depth\":1,\"end_line\":33,\"exported\":false,\"id\":\"symbol:app.py#level1\",\"kind\":\"function\",\"line\":32,\"name\":\"level1\",\"path\":\"app.py\",\"qualified_name\":\"level1\",\"signature\":\"def level1() -> int\"},{\"decorators\":[],\"depth\":2,\"end_line\":5,\"exported\":false,\"id\":\"symbol:util.py#helper\",\"kind\":\"function\",\"line\":4,\"name\":\"helper\",\"path\":\"util.py\",\"qualified_name\":\"helper\",\"signature\":\"def helper(value: int) -> int\"},{\"decorators\":[],\"depth\":2,\"end_line\":29,\"exported\":false,\"id\":\"symbol:app.py#level2\",\"kind\":\"function\",\"line\":28,\"name\":\"level2\",\"path\":\"app.py\",\"qualified_name\":\"level2\",\"signature\":\"def level2() -> int\"}],\"query\":\"run\",\"symbol\":{\"decorators\":[\"@cli.command()\"],\"end_line\":45,\"exported\":true,\"id\":\"symbol:app.py#run\",\"kind\":\"function\",\"line\":42,\"name\":\"run\",\"path\":\"app.py\",\"qualified_name\":\"run\",\"signature\":\"def run(count: int = 1) -> int\"},\"truncated\":true}",
+              "type": "text"
+            }
+          ],
+          "isError": false,
+          "structuredContent": {
+            "depth": 2,
+            "direction": "callees",
+            "edges": [
+              {
+                "depth": 1,
+                "from": "symbol:app.py#run",
+                "line": 43,
+                "to": "symbol:app.py#add"
+              },
+              {
+                "depth": 1,
+                "from": "symbol:app.py#run",
+                "line": 44,
+                "to": "symbol:util.py#Counter"
+              },
+              {
+                "depth": 1,
+                "from": "symbol:app.py#run",
+                "line": 45,
+                "to": "symbol:app.py#level1"
+              },
+              {
+                "depth": 2,
+                "from": "symbol:app.py#add",
+                "line": 17,
+                "to": "symbol:util.py#helper"
+              },
+              {
+                "depth": 2,
+                "from": "symbol:app.py#level1",
+                "line": 33,
+                "to": "symbol:app.py#level2"
+              }
+            ],
+            "found": true,
+            "nodes": [
+              {
+                "decorators": [
+                  "@cli.command()"
+                ],
+                "depth": 0,
+                "end_line": 45,
+                "exported": true,
+                "id": "symbol:app.py#run",
+                "kind": "function",
+                "line": 42,
+                "name": "run",
+                "path": "app.py",
+                "qualified_name": "run",
+                "signature": "def run(count: int = 1) -> int"
+              },
+              {
+                "decorators": [],
+                "depth": 1,
+                "end_line": 17,
+                "exported": true,
+                "id": "symbol:app.py#add",
+                "kind": "function",
+                "line": 16,
+                "name": "add",
+                "path": "app.py",
+                "qualified_name": "add",
+                "signature": "def add(a: int, b: int) -> int"
+              },
+              {
+                "decorators": [],
+                "depth": 1,
+                "end_line": 14,
+                "exported": false,
+                "id": "symbol:util.py#Counter",
+                "kind": "class",
+                "line": 8,
+                "name": "Counter",
+                "path": "util.py",
+                "qualified_name": "Counter",
+                "signature": "class Counter"
+              },
+              {
+                "decorators": [],
+                "depth": 1,
+                "end_line": 33,
+                "exported": false,
+                "id": "symbol:app.py#level1",
+                "kind": "function",
+                "line": 32,
+                "name": "level1",
+                "path": "app.py",
+                "qualified_name": "level1",
+                "signature": "def level1() -> int"
+              },
+              {
+                "decorators": [],
+                "depth": 2,
+                "end_line": 5,
+                "exported": false,
+                "id": "symbol:util.py#helper",
+                "kind": "function",
+                "line": 4,
+                "name": "helper",
+                "path": "util.py",
+                "qualified_name": "helper",
+                "signature": "def helper(value: int) -> int"
+              },
+              {
+                "decorators": [],
+                "depth": 2,
+                "end_line": 29,
+                "exported": false,
+                "id": "symbol:app.py#level2",
+                "kind": "function",
+                "line": 28,
+                "name": "level2",
+                "path": "app.py",
+                "qualified_name": "level2",
+                "signature": "def level2() -> int"
+              }
+            ],
+            "query": "run",
+            "symbol": {
+              "decorators": [
+                "@cli.command()"
+              ],
+              "end_line": 45,
+              "exported": true,
+              "id": "symbol:app.py#run",
+              "kind": "function",
+              "line": 42,
+              "name": "run",
+              "path": "app.py",
+              "qualified_name": "run",
+              "signature": "def run(count: int = 1) -> int"
+            },
+            "truncated": true
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 10,
+        "method": "tools/call",
+        "params": {
+          "name": "get_callers",
+          "arguments": {
+            "symbol": "not_a_symbol"
+          }
+        }
+      },
+      "response": {
+        "id": 10,
+        "jsonrpc": "2.0",
+        "result": {
+          "content": [
+            {
+              "text": "{\"candidates\":[],\"direction\":\"callers\",\"edges\":[],\"found\":false,\"nodes\":[],\"query\":\"not_a_symbol\",\"reason\":\"not_found\"}",
+              "type": "text"
+            }
+          ],
+          "isError": false,
+          "structuredContent": {
+            "candidates": [],
+            "direction": "callers",
+            "edges": [],
+            "found": false,
+            "nodes": [],
+            "query": "not_a_symbol",
+            "reason": "not_found"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 11,
+        "method": "tools/call",
+        "params": {
+          "name": "list_entries"
+        }
+      },
+      "response": {
+        "id": 11,
+        "jsonrpc": "2.0",
+        "result": {
+          "content": [
+            {
+              "text": "{\"count\":4,\"groups\":{\"cli\":[{\"id\":\"entry:cli:run\",\"kind\":\"cli\",\"line\":41,\"name\":\"run\",\"path\":\"app.py\",\"target\":\"symbol:app.py#run\",\"target_symbol\":{\"decorators\":[\"@cli.command()\"],\"end_line\":45,\"exported\":true,\"id\":\"symbol:app.py#run\",\"kind\":\"function\",\"line\":42,\"name\":\"run\",\"path\":\"app.py\",\"qualified_name\":\"run\",\"signature\":\"def run(count: int = 1) -> int\"}}],\"export\":[{\"id\":\"entry:export:add\",\"kind\":\"export\",\"line\":13,\"name\":\"add\",\"path\":\"app.py\",\"target\":\"symbol:app.py#add\",\"target_symbol\":{\"decorators\":[],\"end_line\":17,\"exported\":true,\"id\":\"symbol:app.py#add\",\"kind\":\"function\",\"line\":16,\"name\":\"add\",\"path\":\"app.py\",\"qualified_name\":\"add\",\"signature\":\"def add(a: int, b: int) -> int\"}},{\"id\":\"entry:export:run\",\"kind\":\"export\",\"line\":13,\"name\":\"run\",\"path\":\"app.py\",\"target\":\"symbol:app.py#run\",\"target_symbol\":{\"decorators\":[\"@cli.command()\"],\"end_line\":45,\"exported\":true,\"id\":\"symbol:app.py#run\",\"kind\":\"function\",\"line\":42,\"name\":\"run\",\"path\":\"app.py\",\"qualified_name\":\"run\",\"signature\":\"def run(count: int = 1) -> int\"}}],\"route\":[{\"id\":\"entry:route:GET /health\",\"kind\":\"route\",\"line\":36,\"name\":\"GET /health\",\"path\":\"app.py\",\"target\":\"symbol:app.py#health\",\"target_symbol\":{\"decorators\":[\"@app.get(\\\"/health\\\")\"],\"end_line\":38,\"exported\":false,\"id\":\"symbol:app.py#health\",\"kind\":\"function\",\"line\":37,\"name\":\"health\",\"path\":\"app.py\",\"qualified_name\":\"health\",\"signature\":\"def health() -> dict[str, str]\"}}]}}",
+              "type": "text"
+            }
+          ],
+          "isError": false,
+          "structuredContent": {
+            "count": 4,
+            "groups": {
+              "cli": [
+                {
+                  "id": "entry:cli:run",
+                  "kind": "cli",
+                  "line": 41,
+                  "name": "run",
+                  "path": "app.py",
+                  "target": "symbol:app.py#run",
+                  "target_symbol": {
+                    "decorators": [
+                      "@cli.command()"
+                    ],
+                    "end_line": 45,
+                    "exported": true,
+                    "id": "symbol:app.py#run",
+                    "kind": "function",
+                    "line": 42,
+                    "name": "run",
+                    "path": "app.py",
+                    "qualified_name": "run",
+                    "signature": "def run(count: int = 1) -> int"
+                  }
+                }
+              ],
+              "export": [
+                {
+                  "id": "entry:export:add",
+                  "kind": "export",
+                  "line": 13,
+                  "name": "add",
+                  "path": "app.py",
+                  "target": "symbol:app.py#add",
+                  "target_symbol": {
+                    "decorators": [],
+                    "end_line": 17,
+                    "exported": true,
+                    "id": "symbol:app.py#add",
+                    "kind": "function",
+                    "line": 16,
+                    "name": "add",
+                    "path": "app.py",
+                    "qualified_name": "add",
+                    "signature": "def add(a: int, b: int) -> int"
+                  }
+                },
+                {
+                  "id": "entry:export:run",
+                  "kind": "export",
+                  "line": 13,
+                  "name": "run",
+                  "path": "app.py",
+                  "target": "symbol:app.py#run",
+                  "target_symbol": {
+                    "decorators": [
+                      "@cli.command()"
+                    ],
+                    "end_line": 45,
+                    "exported": true,
+                    "id": "symbol:app.py#run",
+                    "kind": "function",
+                    "line": 42,
+                    "name": "run",
+                    "path": "app.py",
+                    "qualified_name": "run",
+                    "signature": "def run(count: int = 1) -> int"
+                  }
+                }
+              ],
+              "route": [
+                {
+                  "id": "entry:route:GET /health",
+                  "kind": "route",
+                  "line": 36,
+                  "name": "GET /health",
+                  "path": "app.py",
+                  "target": "symbol:app.py#health",
+                  "target_symbol": {
+                    "decorators": [
+                      "@app.get(\"/health\")"
+                    ],
+                    "end_line": 38,
+                    "exported": false,
+                    "id": "symbol:app.py#health",
+                    "kind": "function",
+                    "line": 37,
+                    "name": "health",
+                    "path": "app.py",
+                    "qualified_name": "health",
+                    "signature": "def health() -> dict[str, str]"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 12,
+        "method": "tools/call",
+        "params": {
+          "name": "search_signatures",
+          "arguments": {
+            "query": "def add"
+          }
+        }
+      },
+      "response": {
+        "id": 12,
+        "jsonrpc": "2.0",
+        "result": {
+          "content": [
+            {
+              "text": "{\"count\":1,\"matches\":[{\"decorators\":[],\"end_line\":17,\"exported\":true,\"id\":\"symbol:app.py#add\",\"kind\":\"function\",\"line\":16,\"name\":\"add\",\"path\":\"app.py\",\"qualified_name\":\"add\",\"signature\":\"def add(a: int, b: int) -> int\"}],\"mode\":\"substring\",\"query\":\"def add\"}",
+              "type": "text"
+            }
+          ],
+          "isError": false,
+          "structuredContent": {
+            "count": 1,
+            "matches": [
+              {
+                "decorators": [],
+                "end_line": 17,
+                "exported": true,
+                "id": "symbol:app.py#add",
+                "kind": "function",
+                "line": 16,
+                "name": "add",
+                "path": "app.py",
+                "qualified_name": "add",
+                "signature": "def add(a: int, b: int) -> int"
+              }
+            ],
+            "mode": "substring",
+            "query": "def add"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 13,
+        "method": "tools/call",
+        "params": {
+          "name": "search_signatures",
+          "arguments": {
+            "query": "def level",
+            "mode": "prefix"
+          }
+        }
+      },
+      "response": {
+        "id": 13,
+        "jsonrpc": "2.0",
+        "result": {
+          "content": [
+            {
+              "text": "{\"count\":4,\"matches\":[{\"decorators\":[],\"end_line\":21,\"exported\":false,\"id\":\"symbol:app.py#level4\",\"kind\":\"function\",\"line\":20,\"name\":\"level4\",\"path\":\"app.py\",\"qualified_name\":\"level4\",\"signature\":\"def level4() -> int\"},{\"decorators\":[],\"end_line\":25,\"exported\":false,\"id\":\"symbol:app.py#level3\",\"kind\":\"function\",\"line\":24,\"name\":\"level3\",\"path\":\"app.py\",\"qualified_name\":\"level3\",\"signature\":\"def level3() -> int\"},{\"decorators\":[],\"end_line\":29,\"exported\":false,\"id\":\"symbol:app.py#level2\",\"kind\":\"function\",\"line\":28,\"name\":\"level2\",\"path\":\"app.py\",\"qualified_name\":\"level2\",\"signature\":\"def level2() -> int\"},{\"decorators\":[],\"end_line\":33,\"exported\":false,\"id\":\"symbol:app.py#level1\",\"kind\":\"function\",\"line\":32,\"name\":\"level1\",\"path\":\"app.py\",\"qualified_name\":\"level1\",\"signature\":\"def level1() -> int\"}],\"mode\":\"prefix\",\"query\":\"def level\"}",
+              "type": "text"
+            }
+          ],
+          "isError": false,
+          "structuredContent": {
+            "count": 4,
+            "matches": [
+              {
+                "decorators": [],
+                "end_line": 21,
+                "exported": false,
+                "id": "symbol:app.py#level4",
+                "kind": "function",
+                "line": 20,
+                "name": "level4",
+                "path": "app.py",
+                "qualified_name": "level4",
+                "signature": "def level4() -> int"
+              },
+              {
+                "decorators": [],
+                "end_line": 25,
+                "exported": false,
+                "id": "symbol:app.py#level3",
+                "kind": "function",
+                "line": 24,
+                "name": "level3",
+                "path": "app.py",
+                "qualified_name": "level3",
+                "signature": "def level3() -> int"
+              },
+              {
+                "decorators": [],
+                "end_line": 29,
+                "exported": false,
+                "id": "symbol:app.py#level2",
+                "kind": "function",
+                "line": 28,
+                "name": "level2",
+                "path": "app.py",
+                "qualified_name": "level2",
+                "signature": "def level2() -> int"
+              },
+              {
+                "decorators": [],
+                "end_line": 33,
+                "exported": false,
+                "id": "symbol:app.py#level1",
+                "kind": "function",
+                "line": 32,
+                "name": "level1",
+                "path": "app.py",
+                "qualified_name": "level1",
+                "signature": "def level1() -> int"
+              }
+            ],
+            "mode": "prefix",
+            "query": "def level"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 14,
+        "method": "tools/call",
+        "params": {
+          "name": "search_signatures",
+          "arguments": {
+            "query": "zzz_no_match"
+          }
+        }
+      },
+      "response": {
+        "id": 14,
+        "jsonrpc": "2.0",
+        "result": {
+          "content": [
+            {
+              "text": "{\"count\":0,\"matches\":[],\"mode\":\"substring\",\"query\":\"zzz_no_match\"}",
+              "type": "text"
+            }
+          ],
+          "isError": false,
+          "structuredContent": {
+            "count": 0,
+            "matches": [],
+            "mode": "substring",
+            "query": "zzz_no_match"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 15,
+        "method": "tools/call",
+        "params": {
+          "name": "read_file",
+          "arguments": {
+            "path": "app.py"
+          }
+        }
+      },
+      "response": {
+        "error": {
+          "code": -32602,
+          "message": "Invalid params"
+        },
+        "id": 15,
+        "jsonrpc": "2.0"
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 16,
+        "method": "tools/call",
+        "params": {
+          "name": "get_callees",
+          "arguments": {
+            "symbol": "run",
+            "depth": 4
+          }
+        }
+      },
+      "response": {
+        "error": {
+          "code": -32602,
+          "message": "Invalid params"
+        },
+        "id": 16,
+        "jsonrpc": "2.0"
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 17,
+        "method": "resources/list"
+      },
+      "response": {
+        "error": {
+          "code": -32601,
+          "message": "Method not found"
+        },
+        "id": 17,
+        "jsonrpc": "2.0"
+      }
+    },
+    {
+      "request": "{\"jsonrpc\": \"2.0\", \"id\": 18",
+      "response": {
+        "error": {
+          "code": -32700,
+          "message": "Parse error"
+        },
+        "id": null,
+        "jsonrpc": "2.0"
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 19,
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2024-11-05"
+        }
+      },
+      "response": {
+        "id": 19,
+        "jsonrpc": "2.0",
+        "result": {
+          "capabilities": {
+            "tools": {
+              "listChanged": false
+            }
+          },
+          "protocolVersion": "2024-11-05",
+          "serverInfo": {
+            "name": "atlas",
+            "version": "0.1.0"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": {
+          "requestId": 2
+        }
+      },
+      "response": null
+    }
+  ]
+}

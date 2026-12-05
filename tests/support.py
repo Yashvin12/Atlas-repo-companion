@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -28,7 +29,7 @@ EXPECTED_COMMANDS = {
     "export": "Assemble the OKF Bundle directory with llms.txt and Viewer.",
 }
 
-STUB_TICKETS = {"serve": 4, "check": 5, "slim": 7, "export": 8}
+STUB_TICKETS = {"check": 5, "slim": 7, "export": 8}
 
 
 def run_atlas(
@@ -41,6 +42,34 @@ def run_atlas(
     return subprocess.run(
         [sys.executable, "-m", "atlas", *args],
         cwd=cwd or ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        check=False,
+    )
+
+
+def _jsonrpc_line(request: str | dict) -> str:
+    if isinstance(request, str):
+        return request
+    return json.dumps(request, separators=(",", ":"), ensure_ascii=False)
+
+
+def run_serve_session(
+    requests: list[str | dict],
+    cwd: Path,
+    *args: str,
+) -> subprocess.CompletedProcess[str]:
+    """Feed newline-delimited JSON-RPC requests to `atlas serve` and close stdin."""
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(ROOT)
+    payload = "".join(f"{_jsonrpc_line(request)}\n" for request in requests)
+    return subprocess.run(
+        [sys.executable, "-m", "atlas", "serve", *args],
+        cwd=cwd,
+        input=payload,
         capture_output=True,
         text=True,
         encoding="utf-8",
