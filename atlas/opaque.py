@@ -34,6 +34,16 @@ TS_IMPORT = re.compile(
 )
 TS_EXPORT_FROM = re.compile(r"""^\s*export\s+[^'"]*?\s+from\s+["']([^"']+)["']""")
 TS_REQUIRE = re.compile(r"""require\(\s*["']([^"']+)["']\s*\)""")
+PHP_USE = re.compile(r"^\s*use\s+([^;]+);")
+PHP_INCLUDE = re.compile(
+    r"^\s*(?:require|include)(?:_once)?\s*\(?\s*['\"]([^'\"]+)['\"]"
+)
+GENERIC_IMPORT = re.compile(
+    r"^\s*(?:import|using|alias|use|require)\s+"
+    r"(?:static\s+|qualified\s+)?([A-Za-z_][\w.*]*)"
+)
+QUOTED_IMPORT = re.compile(r"""^\s*import\s+["']([^"']+)["']""")
+SHELL_SOURCE = re.compile(r"^\s*(?:source|\.)\s+([^\s;]+)")
 
 
 def _append(records: list[ImportRecord], specifier: str | None, line: int) -> None:
@@ -100,6 +110,21 @@ def extract_imports(language: str, text: str) -> list[ImportRecord]:
                 _append(records, match.group(1), line_number)
                 continue
             for match in TS_REQUIRE.finditer(line):
+                _append(records, match.group(1), line_number)
+        elif language == "php":
+            match = PHP_USE.match(line) or PHP_INCLUDE.match(line)
+            if match:
+                _append(records, match.group(1), line_number)
+        elif language in ("shell", "powershell"):
+            match = SHELL_SOURCE.match(line)
+            if match:
+                _append(records, match.group(1), line_number)
+        else:
+            match = (
+                GENERIC_IMPORT.match(line)
+                or QUOTED_IMPORT.match(line)
+            )
+            if match:
                 _append(records, match.group(1), line_number)
 
     deduped: dict[tuple[str, int], ImportRecord] = {}

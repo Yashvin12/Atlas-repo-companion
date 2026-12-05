@@ -534,6 +534,96 @@ def test_polyglot_opaque_files_and_no_cross_language_calls(tmp_path):
         assert f"`{path}`" in opaque
 
 
+def test_unknown_non_mvp_languages_are_opaque_with_imports(tmp_path):
+    root = tmp_path / "unknown_opaque"
+    root.mkdir()
+    (root / "app.py").write_text(
+        "def handle(value: int) -> int:\n    return value\n", encoding="utf-8"
+    )
+    (root / "app.php").write_text(
+        "<?php\n"
+        "use Symfony\\Component\\HttpFoundation\\Request;\n"
+        "require_once 'bootstrap.php';\n"
+        "function handle($value) { return $value; }\n",
+        encoding="utf-8",
+    )
+    (root / "Main.kt").write_text(
+        "import kotlinx.coroutines.*\n"
+        'fun main() { println("hi") }\n',
+        encoding="utf-8",
+    )
+
+    result = run_atlas("build", cwd=root)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    graph = _graph(root)
+    files = {record["path"]: record for record in graph["files"]}
+    php = files["app.php"]
+    assert php["opaque"] is True
+    assert php["language"] == "php"
+    assert php["symbols"] == []
+    assert {record["module"] for record in php["imports"]} == {
+        "Symfony\\Component\\HttpFoundation\\Request",
+        "bootstrap.php",
+    }
+    kotlin = files["Main.kt"]
+    assert kotlin["opaque"] is True
+    assert kotlin["language"] == "kotlin"
+    assert kotlin["symbols"] == []
+    assert {record["module"] for record in kotlin["imports"]} == {
+        "kotlinx.coroutines.*"
+    }
+    assert files["app.py"]["opaque"] is False
+    assert _calls(graph) == set()
+
+    opaque = _section(_codemap(root), "## Opaque files")
+    assert "`app.php` (php)" in opaque
+    assert "`Main.kt` (kotlin)" in opaque
+
+
+def test_entries_and_topology_keep_visible_detail_when_spilled(tmp_path):
+    root = tmp_path / "many_entries_repo"
+    root.mkdir()
+    for index in range(1, 1001):
+        (root / f"mod_{index:04d}.py").write_text(
+            "import typer\n"
+            "app = typer.Typer()\n\n"
+            "@app.command()\n"
+            f"def cmd_{index:04d}() -> None:\n"
+            "    pass\n",
+            encoding="utf-8",
+        )
+
+    result = run_atlas("build", cwd=root)
+
+    assert result.returncode == 0, result.stderr
+    assert "capped with" in result.stdout
+    text = _codemap(root)
+    assert len(text.splitlines()) <= 2000
+    assert len(text.encode("utf-8")) <= 60 * 1024
+
+    entries = _section(text, "## Entries")
+    assert "Graph Shard `entries`" in entries
+    assert "`cmd_0001`" in entries
+    assert "`cmd_1000`" not in entries
+    topology = _section(text, "## Topology")
+    assert "Graph Shard `topology-modules`" in topology
+    assert "module summaries" in topology
+
+    graph = _graph(root)
+    assert len(graph["entries"]) == 1000
+    shard = next(
+        record for record in graph["shards"] if record["section"] == "entries"
+    )
+    payload = json.loads((root / shard["path"]).read_text(encoding="utf-8"))
+    rendered = set(re.findall(r"`(cmd_\d{4})`", entries))
+    shard_names = {record["name"] for record in payload["records"]}
+    all_names = {record["name"] for record in graph["entries"]}
+    assert rendered | shard_names == all_names
+    assert "cmd_1000" in shard_names
+
+
 def test_large_fixture_caps_codemap_and_preserves_every_symbol(tmp_path):
     root = tmp_path / "large_repo"
     root.mkdir()

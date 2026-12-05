@@ -8,6 +8,7 @@ MAX_CODEMAP_LINES = 2000
 MAX_CODEMAP_BYTES = 60 * 1024
 SIGNATURE_CHUNK = 100
 CHAIN_RENDER_LIMIT = 5000
+VISIBLE_ENTRIES_PER_KIND = 5
 
 
 def _within_cap(text: str) -> bool:
@@ -79,8 +80,16 @@ def _topology_lines(
     lines.append("")
     if spill_modules:
         rows = _module_rows(graph)
+        by_language: dict[str, int] = {}
+        for row in rows:
+            by_language[row["language"]] = by_language.get(row["language"], 0) + 1
+        summary = ", ".join(
+            f"{language} {count}"
+            for language, count in sorted(by_language.items())
+        )
         lines.append(
-            f"- Graph Shard `topology-modules`: {len(rows)} module summaries."
+            f"- Graph Shard `topology-modules`: {len(rows)} module summaries "
+            f"({summary})."
         )
         return lines
     lines.extend(
@@ -106,26 +115,41 @@ def _entry_line(entry: dict) -> str:
     )
 
 
+def _visible_entries(entries: list[dict]) -> list[dict]:
+    visible: list[dict] = []
+    for kind in ("cli", "route", "export"):
+        visible.extend(
+            [entry for entry in entries if entry["kind"] == kind][
+                :VISIBLE_ENTRIES_PER_KIND
+            ]
+        )
+    return visible
+
+
 def _entries_lines(graph: dict, spill_entries: bool) -> list[str]:
     entries = graph["entries"]
-    if spill_entries:
-        counts = {"cli": 0, "route": 0, "export": 0}
-        for entry in entries:
-            counts[entry["kind"]] = counts.get(entry["kind"], 0) + 1
-        return [
-            f"- Graph Shard `entries`: {len(entries)} entries "
-            f"(cli: {counts['cli']}, routes: {counts['route']}, "
-            f"exports: {counts['export']})."
-        ]
+    visible = _visible_entries(entries) if spill_entries else entries
     lines: list[str] = []
     for kind, title in (("cli", "CLI"), ("route", "Routes"), ("export", "Exports")):
         lines.append(f"### {title}")
-        matching = [entry for entry in entries if entry["kind"] == kind]
+        matching = [entry for entry in visible if entry["kind"] == kind]
         if not matching:
             lines.append("_None._")
         else:
             lines.extend(_entry_line(entry) for entry in matching)
         lines.append("")
+    if spill_entries:
+        visible_ids = {entry["id"] for entry in visible}
+        hidden = [entry for entry in entries if entry["id"] not in visible_ids]
+        if hidden:
+            counts = {"cli": 0, "route": 0, "export": 0}
+            for entry in hidden:
+                counts[entry["kind"]] = counts.get(entry["kind"], 0) + 1
+            lines.append(
+                f"- Graph Shard `entries`: {len(hidden)} further entries "
+                f"(cli: {counts['cli']}, routes: {counts['route']}, "
+                f"exports: {counts['export']})."
+            )
     return lines
 
 
@@ -418,7 +442,12 @@ def _shards(
     if "topology" in spilled_sections:
         add("topology-modules", "topology", _module_rows(graph))
     if "entries" in spilled_sections:
-        add("entries", "entries", graph["entries"])
+        visible_ids = {entry["id"] for entry in _visible_entries(graph["entries"])}
+        hidden = [
+            entry for entry in graph["entries"] if entry["id"] not in visible_ids
+        ]
+        if hidden:
+            add("entries", "entries", hidden)
     return sorted(shards, key=lambda shard: shard["key"])
 
 
@@ -463,9 +492,10 @@ def render_codemap(
         if module_rows and "topology" not in spilled_sections:
             spilled_sections.add("topology")
             continue
-        if graph["entries"] and "entries" not in spilled_sections:
-            spilled_sections.add("entries")
-            continue
+        if "entries" not in spilled_sections:
+            if len(_visible_entries(graph["entries"])) < len(graph["entries"]):
+                spilled_sections.add("entries")
+                continue
         raise CapFailure("CODEMAP cannot fit within the cap")
 
     shards = _shards(
