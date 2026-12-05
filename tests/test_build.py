@@ -789,3 +789,55 @@ def test_empty_repository_still_renders_every_section(tmp_path):
     text = _codemap(root)
     positions = [text.index(heading) for heading in HEADINGS]
     assert positions == sorted(positions)
+
+
+def test_conditional_python_imports_in_except_and_elif_are_recorded(tmp_path):
+    root = tmp_path / "conditional_imports_repo"
+    root.mkdir()
+    (root / "primary.py").write_text(
+        "def fast_fn() -> int:\n    return 1\n", encoding="utf-8"
+    )
+    (root / "fallback.py").write_text(
+        "def slow_fn() -> int:\n    return 2\n", encoding="utf-8"
+    )
+    (root / "opt_a.py").write_text(
+        "def feature_a() -> int:\n    return 3\n", encoding="utf-8"
+    )
+    (root / "opt_b.py").write_text(
+        "def feature_b() -> int:\n    return 4\n", encoding="utf-8"
+    )
+    (root / "app.py").write_text(
+        "import sys\n\n"
+        "try:\n"
+        "    from primary import fast_fn\n"
+        "except ImportError:\n"
+        "    from fallback import slow_fn\n\n"
+        'if sys.platform == "win32":\n'
+        "    from opt_a import feature_a\n"
+        'elif sys.platform == "linux":\n'
+        "    from opt_b import feature_b\n\n\n"
+        "def main() -> None:\n"
+        "    fast_fn()\n"
+        "    slow_fn()\n"
+        "    feature_a()\n"
+        "    feature_b()\n",
+        encoding="utf-8",
+    )
+
+    result = run_atlas("build", cwd=root)
+
+    assert result.returncode == 0, result.stderr
+    graph = _graph(root)
+    files = {record["path"]: record for record in graph["files"]}
+    imports = {record["module"]: record for record in files["app.py"]["imports"]}
+    assert set(imports) == {"sys", "primary", "fallback", "opt_a", "opt_b"}
+    assert imports["fallback"]["resolved"] == "file:fallback.py"
+    assert imports["fallback"]["names"] == ["slow_fn"]
+    assert imports["opt_b"]["resolved"] == "file:opt_b.py"
+    assert imports["opt_b"]["names"] == ["feature_b"]
+    assert _calls(graph) == {
+        ("main", "fast_fn"),
+        ("main", "slow_fn"),
+        ("main", "feature_a"),
+        ("main", "feature_b"),
+    }

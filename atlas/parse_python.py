@@ -122,6 +122,8 @@ class _PythonExtractor:
                 "try_statement",
                 "with_statement",
                 "block",
+                "elif_clause",
+                "except_clause",
                 "else_clause",
                 "finally_clause",
             }:
