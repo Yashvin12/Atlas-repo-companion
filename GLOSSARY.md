@@ -28,6 +28,10 @@ _Avoid_: unsupported file, skipped file
 A root `AGENTS.md` kept small by moving detail into triggered skills, with query-first guidance to use `serve` before grepping.
 _Avoid_: slim AGENTS, root instructions
 
+**Slim**:
+The `atlas slim` relocation pass that rewrites a root instruction file into a Lean AGENTS plus one Triggered Skill per relocated block, preserving block content verbatim instead of summarising it.
+_Avoid_: summarisation pass, compressor
+
 **Triggered Skill**:
 A detail document loaded only when its trigger condition matches, rather than always in context.
 _Avoid_: sub-agent, plugin
