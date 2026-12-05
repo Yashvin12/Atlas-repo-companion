@@ -1,9 +1,9 @@
 """Read-only MCP Serve over stdio backed by the Code Graph.
 
-The server implements the minimal MCP 2025-06-18 stdio surface needed for
-graph navigation: newline-delimited JSON-RPC 2.0 on stdin/stdout, exactly the
-five tools from ADR-0009, no writes, no shell, and no network. Diagnostics go
-to stderr; stdout carries only MCP messages.
+Serve implements the legacy MCP stdio lifecycle (2024-11-05 through
+2025-06-18): newline-delimited JSON-RPC 2.0 on stdin/stdout, exactly the five
+tools from ADR-0009, no writes, no shell, and no network. Diagnostics go to
+stderr; stdout carries only MCP messages.
 """
 
 from __future__ import annotations
@@ -12,22 +12,21 @@ import json
 import sys
 from collections import deque
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, Literal
 
 from atlas import __version__
+from atlas.graph import (
+    ENTRY_KINDS,
+    MAX_CALL_DEPTH,
+    is_edge_record,
+    is_entry_record,
+    is_symbol_record,
+)
 
 SUPPORTED_PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18")
 LATEST_PROTOCOL = SUPPORTED_PROTOCOLS[-1]
-GRAPH_RELATIVE_PATH = ".atlas/graph.json"
-MAX_DEPTH = 3
-
-TOOL_NAMES = (
-    "resolve_symbol",
-    "get_callers",
-    "get_callees",
-    "list_entries",
-    "search_signatures",
-)
+GRAPH_RELATIVE_PATH = Path(".atlas") / "graph.json"
+SHARD_RELATIVE_PREFIX = Path(".atlas") / "shards"
 
 READ_ONLY_ANNOTATIONS = {
     "readOnlyHint": True,
@@ -40,7 +39,7 @@ SYMBOL_QUERY_DESCRIPTION = "Exact symbol id, qualified name, or bare name."
 DEPTH_SCHEMA = {
     "type": "integer",
     "minimum": 1,
-    "maximum": MAX_DEPTH,
+    "maximum": MAX_CALL_DEPTH,
     "default": 1,
     "description": "Call depth, 1-3 (default 1).",
 }
@@ -146,6 +145,8 @@ _TOOL_DEFINITIONS: tuple[dict, ...] = (
     },
 )
 
+TOOL_NAMES = tuple(tool["name"] for tool in _TOOL_DEFINITIONS)
+
 
 class GraphLoadError(Exception):
     """The on-disk Code Graph cannot be served."""
@@ -166,58 +167,6 @@ def _compact(value: Any) -> str:
 
 def _read_json(path: Path) -> Any:
     return json.loads(path.read_bytes().decode("utf-8"))
-
-
-def _is_text(value: Any) -> bool:
-    return isinstance(value, str)
-
-
-def _is_integer(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
-def _valid_symbol_record(record: Any) -> bool:
-    return (
-        isinstance(record, dict)
-        and _is_text(record.get("id"))
-        and _is_text(record.get("kind"))
-        and _is_text(record.get("name"))
-        and _is_text(record.get("qualified_name"))
-        and _is_text(record.get("path"))
-        and _is_integer(record.get("line"))
-        and _is_integer(record.get("end_line"))
-        and _is_text(record.get("signature"))
-        and isinstance(record.get("exported"), bool)
-        and isinstance(record.get("decorators"), list)
-    )
-
-
-def _valid_entry_record(record: Any) -> bool:
-    return (
-        isinstance(record, dict)
-        and _is_text(record.get("id"))
-        and _is_text(record.get("kind"))
-        and _is_text(record.get("name"))
-        and _is_text(record.get("path"))
-        and _is_integer(record.get("line"))
-        and (
-            record.get("target") is None
-            or _is_text(record.get("target"))
-        )
-    )
-
-
-def _valid_edge_record(record: Any) -> bool:
-    if (
-        not isinstance(record, dict)
-        or record.get("kind") not in ("defines", "imports", "calls")
-        or not _is_text(record.get("from"))
-        or not _is_text(record.get("to"))
-    ):
-        return False
-    if record["kind"] in ("imports", "calls"):
-        return _is_integer(record.get("line"))
-    return True
 
 
 def _merge_shard_records(
@@ -247,6 +196,14 @@ def _merge_shard_records(
     return warnings
 
 
+def _shard_within_layout(relative: str) -> bool:
+    path = Path(relative)
+    if path.is_absolute() or ".." in path.parts:
+        return False
+    prefix = SHARD_RELATIVE_PREFIX.parts
+    return path.parts[: len(prefix)] == prefix
+
+
 def _load_shards(root: Path, graph: dict) -> list[str]:
     warnings: list[str] = []
     shards = graph.get("shards", [])
@@ -265,8 +222,7 @@ def _load_shards(root: Path, graph: dict) -> list[str]:
             warnings.append("ignored malformed shard index record")
             continue
         relative = shard["path"]
-        parts = Path(relative).parts
-        if Path(relative).is_absolute() or ".." in parts:
+        if not _shard_within_layout(relative):
             warnings.append(f"ignored shard outside the layout: {relative}")
             continue
         try:
@@ -300,7 +256,7 @@ def _load_shards(root: Path, graph: dict) -> list[str]:
                     payload["records"],
                     "signature",
                     relative,
-                    _valid_symbol_record,
+                    is_symbol_record,
                 )
             )
         elif section == "entries":
@@ -310,7 +266,7 @@ def _load_shards(root: Path, graph: dict) -> list[str]:
                     payload["records"],
                     "entry",
                     relative,
-                    _valid_entry_record,
+                    is_entry_record,
                 )
             )
     return warnings
@@ -319,16 +275,17 @@ def _load_shards(root: Path, graph: dict) -> list[str]:
 def load_graph(root: Path) -> tuple[dict, list[str]]:
     """Read the locked layout and merge spilled symbol and Entry records."""
 
-    graph_path = root / ".atlas" / "graph.json"
+    graph_path = root / GRAPH_RELATIVE_PATH
+    display_path = GRAPH_RELATIVE_PATH.as_posix()
     if not graph_path.is_file():
         raise GraphLoadError(
-            "code graph not found (.atlas/graph.json); run atlas build first"
+            f"code graph not found ({display_path}); run atlas build first"
         )
     try:
         graph = _read_json(graph_path)
     except OSError as failure:
         raise GraphLoadError(
-            f"cannot read .atlas/graph.json: "
+            f"cannot read {display_path}: "
             f"{failure.strerror or type(failure).__name__}"
         ) from failure
     except (UnicodeDecodeError, json.JSONDecodeError) as failure:
@@ -346,11 +303,11 @@ def load_graph(root: Path) -> tuple[dict, list[str]]:
             raise GraphLoadError(
                 f"invalid code graph: missing {key} list"
             )
-    if not all(_valid_symbol_record(record) for record in graph["symbols"]):
+    if not all(is_symbol_record(record) for record in graph["symbols"]):
         raise GraphLoadError("invalid code graph: malformed symbol record")
-    if not all(_valid_entry_record(record) for record in graph["entries"]):
+    if not all(is_entry_record(record) for record in graph["entries"]):
         raise GraphLoadError("invalid code graph: malformed entry record")
-    if not all(_valid_edge_record(record) for record in graph["edges"]):
+    if not all(is_edge_record(record) for record in graph["edges"]):
         raise GraphLoadError("invalid code graph: malformed edge record")
     return graph, _load_shards(root, graph)
 
@@ -435,30 +392,15 @@ class ServeGraph:
     def resolve(self, query: str) -> dict:
         symbol = self.by_id.get(query)
         if symbol is not None:
-            return {
-                "found": True,
-                "query": query,
-                "match": "id",
-                "symbol": symbol,
-            }
+            return self._found(query, "id", symbol)
         qualified = self.by_qualified.get(query, [])
         if len(qualified) == 1:
-            return {
-                "found": True,
-                "query": query,
-                "match": "qualified_name",
-                "symbol": qualified[0],
-            }
+            return self._found(query, "qualified_name", qualified[0])
         if qualified:
             return self._ambiguous(query, qualified)
         named = self.by_name.get(query, [])
         if len(named) == 1:
-            return {
-                "found": True,
-                "query": query,
-                "match": "name",
-                "symbol": named[0],
-            }
+            return self._found(query, "name", named[0])
         if named:
             return self._ambiguous(query, named)
         return {
@@ -466,6 +408,15 @@ class ServeGraph:
             "query": query,
             "reason": "not_found",
             "candidates": [],
+        }
+
+    @staticmethod
+    def _found(query: str, match: str, symbol: dict) -> dict:
+        return {
+            "found": True,
+            "query": query,
+            "match": match,
+            "symbol": symbol,
         }
 
     def _ambiguous(self, query: str, matches: list[dict]) -> dict:
@@ -476,22 +427,29 @@ class ServeGraph:
             "candidates": [_candidate(symbol) for symbol in matches],
         }
 
-    def traverse(self, query: str, direction: str, depth: int) -> dict:
+    def traverse(
+        self,
+        query: str,
+        direction: Literal["callers", "callees"],
+        depth: int,
+    ) -> dict:
         resolution = self.resolve(query)
         if not resolution["found"]:
             return {
                 **resolution,
                 "direction": direction,
+                "depth": depth,
+                "symbol": None,
                 "nodes": [],
                 "edges": [],
+                "truncated": False,
             }
 
         root = resolution["symbol"]
-        adjacency = (
-            self.forward if direction == "callees" else self.backward
-        )
+        adjacency = self.forward if direction == "callees" else self.backward
         nodes = [{**root, "depth": 0}]
         edges: list[dict] = []
+        edge_keys: set[tuple[str, str, int]] = set()
         seen = {root["id"]: 0}
         queue: deque[str] = deque([root["id"]])
         truncated = False
@@ -504,32 +462,35 @@ class ServeGraph:
                 if any(link[0] not in seen for link in links):
                     truncated = True
                 continue
+            next_depth = current_depth + 1
             for neighbour, line in links:
-                if neighbour in seen:
+                # Only edges onto the next BFS level; back-edges and
+                # same-level edges would not extend the walk.
+                if neighbour in seen and seen[neighbour] != next_depth:
                     continue
-                seen[neighbour] = current_depth + 1
-                queue.append(neighbour)
-                nodes.append(
-                    {**self.by_id[neighbour], "depth": current_depth + 1}
+                if neighbour not in seen:
+                    seen[neighbour] = next_depth
+                    queue.append(neighbour)
+                    nodes.append(
+                        {**self.by_id[neighbour], "depth": next_depth}
+                    )
+                start, end = (
+                    (current, neighbour)
+                    if direction == "callees"
+                    else (neighbour, current)
                 )
-                if direction == "callees":
-                    edges.append(
-                        {
-                            "from": current,
-                            "to": neighbour,
-                            "line": line,
-                            "depth": current_depth + 1,
-                        }
-                    )
-                else:
-                    edges.append(
-                        {
-                            "from": neighbour,
-                            "to": current,
-                            "line": line,
-                            "depth": current_depth + 1,
-                        }
-                    )
+                key = (start, end, line)
+                if key in edge_keys:
+                    continue
+                edge_keys.add(key)
+                edges.append(
+                    {
+                        "from": start,
+                        "to": end,
+                        "line": line,
+                        "depth": next_depth,
+                    }
+                )
 
         return {
             "found": True,
@@ -543,11 +504,7 @@ class ServeGraph:
         }
 
     def list_entries(self) -> dict:
-        groups: dict[str, list[dict]] = {
-            "cli": [],
-            "route": [],
-            "export": [],
-        }
+        groups: dict[str, list[dict]] = {kind: [] for kind in ENTRY_KINDS}
         for entry in self.entries:
             item = dict(entry)
             target = entry.get("target")
@@ -598,8 +555,8 @@ def _depth_argument(arguments: dict) -> int:
     value = arguments["depth"]
     if isinstance(value, bool) or not isinstance(value, int):
         raise InvalidParams("depth must be an integer")
-    if value < 1 or value > MAX_DEPTH:
-        raise InvalidParams(f"depth must be between 1 and {MAX_DEPTH}")
+    if value < 1 or value > MAX_CALL_DEPTH:
+        raise InvalidParams(f"depth must be between 1 and {MAX_CALL_DEPTH}")
     return value
 
 
@@ -609,26 +566,50 @@ def _reject_extra(arguments: dict, allowed: set[str]) -> None:
         raise InvalidParams(f"unexpected argument: {extra[0]}")
 
 
-def _call_tool(graph: ServeGraph, name: str, arguments: dict) -> dict:
-    if name == "resolve_symbol":
-        _reject_extra(arguments, {"query"})
-        return graph.resolve(_string_argument(arguments, "query"))
-    if name in ("get_callers", "get_callees"):
-        _reject_extra(arguments, {"symbol", "depth"})
-        query = _string_argument(arguments, "symbol")
-        depth = _depth_argument(arguments)
-        return graph.traverse(query, name.removeprefix("get_"), depth)
-    if name == "list_entries":
-        _reject_extra(arguments, set())
-        return graph.list_entries()
-    if name == "search_signatures":
-        _reject_extra(arguments, {"query", "mode"})
-        query = _string_argument(arguments, "query")
-        mode = arguments.get("mode", "substring")
-        if mode not in ("substring", "prefix"):
-            raise InvalidParams("mode must be substring or prefix")
-        return graph.search_signatures(query, mode)
-    raise InvalidParams(f"unknown tool: {name}")
+def _resolve_symbol(graph: ServeGraph, arguments: dict) -> dict:
+    _reject_extra(arguments, {"query"})
+    return graph.resolve(_string_argument(arguments, "query"))
+
+
+def _direction_tool(
+    graph: ServeGraph,
+    arguments: dict,
+    direction: Literal["callers", "callees"],
+) -> dict:
+    _reject_extra(arguments, {"symbol", "depth"})
+    query = _string_argument(arguments, "symbol")
+    return graph.traverse(query, direction, _depth_argument(arguments))
+
+
+def _get_callers(graph: ServeGraph, arguments: dict) -> dict:
+    return _direction_tool(graph, arguments, "callers")
+
+
+def _get_callees(graph: ServeGraph, arguments: dict) -> dict:
+    return _direction_tool(graph, arguments, "callees")
+
+
+def _list_entries(graph: ServeGraph, arguments: dict) -> dict:
+    _reject_extra(arguments, set())
+    return graph.list_entries()
+
+
+def _search_signatures(graph: ServeGraph, arguments: dict) -> dict:
+    _reject_extra(arguments, {"query", "mode"})
+    query = _string_argument(arguments, "query")
+    mode = arguments.get("mode", "substring")
+    if mode not in ("substring", "prefix"):
+        raise InvalidParams("mode must be substring or prefix")
+    return graph.search_signatures(query, mode)
+
+
+_TOOL_HANDLERS = {
+    "resolve_symbol": _resolve_symbol,
+    "get_callers": _get_callers,
+    "get_callees": _get_callees,
+    "list_entries": _list_entries,
+    "search_signatures": _search_signatures,
+}
 
 
 def _error(identifier: Any, code: int, message: str) -> dict:
@@ -699,12 +680,12 @@ def _dispatch(message: Any, graph: ServeGraph) -> dict | None:
             return _error(identifier, -32602, "Invalid params")
         name = params.get("name")
         arguments = params.get("arguments", {})
-        if not isinstance(name, str) or name not in TOOL_NAMES:
+        if not isinstance(name, str) or name not in _TOOL_HANDLERS:
             return _error(identifier, -32602, "Invalid params")
         if not isinstance(arguments, dict):
             return _error(identifier, -32602, "Invalid params")
         try:
-            value = _call_tool(graph, name, arguments)
+            value = _TOOL_HANDLERS[name](graph, arguments)
         except InvalidParams:
             return _error(identifier, -32602, "Invalid params")
         except Exception:  # never leak a traceback onto stdout/stderr

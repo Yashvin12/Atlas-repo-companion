@@ -32,22 +32,33 @@ EXPECTED_COMMANDS = {
 STUB_TICKETS = {"check": 5, "slim": 7, "export": 8}
 
 
-def run_atlas(
-    *args: str, cwd: Path | None = None
+def _run_cli(
+    *args: str,
+    cwd: Path | None = None,
+    input: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run the Atlas CLI as a user would: `python -m atlas ...`."""
+    """Run `python -m atlas ...` with the repo importable."""
 
     env = dict(os.environ)
     env["PYTHONPATH"] = str(ROOT)
     return subprocess.run(
         [sys.executable, "-m", "atlas", *args],
         cwd=cwd or ROOT,
+        input=input,
         capture_output=True,
         text=True,
         encoding="utf-8",
         env=env,
         check=False,
     )
+
+
+def run_atlas(
+    *args: str, cwd: Path | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Run the Atlas CLI as a user would: `python -m atlas ...`."""
+
+    return _run_cli(*args, cwd=cwd)
 
 
 def _jsonrpc_line(request: str | dict) -> str:
@@ -63,19 +74,8 @@ def run_serve_session(
 ) -> subprocess.CompletedProcess[str]:
     """Feed newline-delimited JSON-RPC requests to `atlas serve` and close stdin."""
 
-    env = dict(os.environ)
-    env["PYTHONPATH"] = str(ROOT)
     payload = "".join(f"{_jsonrpc_line(request)}\n" for request in requests)
-    return subprocess.run(
-        [sys.executable, "-m", "atlas", "serve", *args],
-        cwd=cwd,
-        input=payload,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        env=env,
-        check=False,
-    )
+    return _run_cli("serve", *args, cwd=cwd, input=payload)
 
 
 def copy_fixture(tmp_path: Path, name: str) -> Path:
