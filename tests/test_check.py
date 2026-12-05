@@ -135,3 +135,92 @@ def test_action_wrapper_is_pinned_and_forwards_to_atlas_check() -> None:
         r'atlas check "\$\{\{ inputs\.path \}\}"',
         content,
     ), "Action must forward the path to atlas check"
+
+
+def test_check_fails_cleanly_on_corrupt_or_invalid_graph_json(
+    tmp_path: Path, capsys
+) -> None:
+    repo = _make_clean_repo(tmp_path)
+    graph_path = repo / ".atlas" / "graph.json"
+
+    for payload in (
+        b"{not valid json",
+        b"\xff\xfe\xfd",
+        b"[]",
+        b'{"files": "not-a-list", "symbols": []}',
+        b'{"files": [{}], "symbols": []}',
+    ):
+        graph_path.write_bytes(payload)
+        code = main(["check", str(repo)])
+        captured = capsys.readouterr()
+        assert code == 1
+        assert "atlas check:" in captured.err
+        assert "Traceback" not in captured.err
+
+
+def test_check_fails_cleanly_on_non_utf8_skill_file(
+    tmp_path: Path, capsys
+) -> None:
+    repo = _make_clean_repo(tmp_path)
+    skill = repo / "skills" / "greet-skill" / "SKILL.md"
+    skill.write_bytes(b"\xff\xfe\x00Trigger: invalid\n")
+
+    code = main(["check", str(repo)])
+    captured = capsys.readouterr()
+
+    assert code == 1
+    assert "atlas check:" in captured.err
+    assert "broken trigger" in captured.err.lower()
+    assert "Traceback" not in captured.err
+
+
+def test_check_fails_on_missing_or_tampered_shard(
+    tmp_path: Path, capsys
+) -> None:
+    repo = tmp_path / "sharded_repo"
+    repo.mkdir()
+    lines = []
+    for index in range(1, 2050):
+        lines.append(f"def f{index:04d}() -> int:")
+        lines.append("    return 1")
+    (repo / "many.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert run_build(str(repo)) == 0
+    capsys.readouterr()
+
+    shard_files = sorted((repo / ".atlas" / "shards").glob("*.json"))
+    assert shard_files, "expected build to emit at least one shard"
+    target_shard = shard_files[0]
+    original_bytes = target_shard.read_bytes()
+
+    # Clean sharded repo passes.
+    assert main(["check", str(repo)]) == 0
+    capsys.readouterr()
+
+    # Tampered shard JSON (valid JSON, wrong record) fails with drift.
+    tampered = json.loads(original_bytes.decode("utf-8"))
+    tampered["records"] = []
+    target_shard.write_text(
+        json.dumps(tampered, sort_keys=True, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    code = main(["check", str(repo)])
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "drift" in captured.err.lower()
+    assert "Traceback" not in captured.err
+
+    # Corrupt / non-UTF-8 shard fails cleanly with drift.
+    target_shard.write_bytes(b"\xff\xfe{bad")
+    code = main(["check", str(repo)])
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "drift" in captured.err.lower()
+    assert "Traceback" not in captured.err
+
+    # Missing shard fails with drift.
+    target_shard.unlink()
+    code = main(["check", str(repo)])
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "drift" in captured.err.lower()
+    assert "Traceback" not in captured.err

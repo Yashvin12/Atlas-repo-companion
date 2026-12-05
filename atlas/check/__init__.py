@@ -8,7 +8,7 @@ from pathlib import Path
 
 from atlas.build import _assemble_graph, _parse_files, discover, source_sha
 from atlas.codemap import render_codemap
-from atlas.graph import graph_hash
+from atlas.graph import SCHEMA_VERSION, graph_hash, pretty_json
 
 
 def _check_broken_paths(root: Path, recorded_files: list[dict]) -> list[str]:
@@ -66,7 +66,11 @@ def _check_skill_triggers(root: Path) -> tuple[list[str], list[str]]:
 
     for skill_file in skill_files:
         rel = skill_file.relative_to(root).as_posix()
-        lines = skill_file.read_text(encoding="utf-8").splitlines()
+        try:
+            lines = skill_file.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeError) as failure:
+            errors.append(f"broken trigger: cannot read {rel}: {failure}")
+            continue
         if not lines or not lines[0].startswith("Trigger:"):
             errors.append(f"broken trigger: {rel} missing one-line 'Trigger:' header")
             continue
@@ -78,6 +82,30 @@ def _check_skill_triggers(root: Path) -> tuple[list[str], list[str]]:
         if not body:
             errors.append(f"broken trigger: {rel} has no skill body")
     return errors, warnings
+
+
+def _check_shard_drift(root: Path, shards: list[dict], fresh_hash: str) -> list[str]:
+    for shard in shards:
+        rel_shard = f".atlas/shards/{shard['key']}.json"
+        shard_path = root / ".atlas" / "shards" / f"{shard['key']}.json"
+        if not shard_path.is_file():
+            return [f"drift: missing shard {rel_shard}"]
+        expected_payload = {
+            "schema_version": SCHEMA_VERSION,
+            "key": shard["key"],
+            "section": shard["section"],
+            "file": shard["file"],
+            "records": shard["records"],
+        }
+        try:
+            actual_bytes = shard_path.read_bytes()
+        except OSError as failure:
+            return [f"drift: cannot read shard {rel_shard}: {failure}"]
+        if actual_bytes != pretty_json(expected_payload):
+            return [
+                f"drift: shard {rel_shard} is out of date with HEAD graph hash {fresh_hash}"
+            ]
+    return []
 
 
 def _check_drift(root: Path, codemap_path: Path, recorded_graph: dict) -> list[str]:
@@ -101,14 +129,42 @@ def _check_drift(root: Path, codemap_path: Path, recorded_graph: dict) -> list[s
     ]
     fresh_hash = graph_hash(fresh_graph)
     fresh_graph["graph_hash"] = fresh_hash
-    expected_codemap, _ = render_codemap(fresh_graph, topology)
+    expected_codemap, expected_shards = render_codemap(fresh_graph, topology)
 
-    actual_codemap = codemap_path.read_text(encoding="utf-8")
+    try:
+        actual_codemap = codemap_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as failure:
+        return [f"drift: cannot read CODEMAP.md: {failure}"]
     if actual_codemap != expected_codemap or recorded_graph.get("graph_hash") != fresh_hash:
         return [
             f"drift: CODEMAP.md is out of date with HEAD graph hash {fresh_hash}"
         ]
-    return []
+    return _check_shard_drift(root, expected_shards, fresh_hash)
+
+
+def _load_recorded_graph(graph_path: Path) -> tuple[dict | None, str | None]:
+    try:
+        recorded_graph = json.loads(graph_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as failure:
+        return None, f"invalid .atlas/graph.json: {failure}"
+
+    if not isinstance(recorded_graph, dict):
+        return None, "invalid .atlas/graph.json: expected a JSON object"
+    recorded_files = recorded_graph.get("files")
+    if not isinstance(recorded_files, list) or not all(
+        isinstance(item, dict) and isinstance(item.get("path"), str)
+        for item in recorded_files
+    ):
+        return None, "invalid .atlas/graph.json: files must be a list of file records"
+    recorded_symbols = recorded_graph.get("symbols")
+    if not isinstance(recorded_symbols, list) or not all(
+        isinstance(item, dict)
+        and isinstance(item.get("id"), str)
+        and isinstance(item.get("signature"), str)
+        for item in recorded_symbols
+    ):
+        return None, "invalid .atlas/graph.json: symbols must be a list of symbol records"
+    return recorded_graph, None
 
 
 def run_check(path_argument: str) -> int:
@@ -129,9 +185,12 @@ def run_check(path_argument: str) -> int:
         print("atlas check: drift: .atlas/graph.json is missing", file=sys.stderr)
         return 1
 
-    recorded_graph = json.loads(graph_path.read_text(encoding="utf-8"))
-    recorded_files = recorded_graph.get("files", [])
-    recorded_symbols = recorded_graph.get("symbols", [])
+    recorded_graph, load_error = _load_recorded_graph(graph_path)
+    if load_error is not None or recorded_graph is None:
+        print(f"atlas check: {load_error}", file=sys.stderr)
+        return 1
+    recorded_files = recorded_graph["files"]
+    recorded_symbols = recorded_graph["symbols"]
 
     errors: list[str] = []
     errors.extend(_check_broken_paths(root, recorded_files))
