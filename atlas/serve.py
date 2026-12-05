@@ -196,12 +196,21 @@ def _merge_shard_records(
     return warnings
 
 
-def _shard_within_layout(relative: str) -> bool:
+def _shard_within_layout(root: Path, relative: str) -> Path | None:
     path = Path(relative)
     if path.is_absolute() or ".." in path.parts:
-        return False
+        return None
     prefix = SHARD_RELATIVE_PREFIX.parts
-    return path.parts[: len(prefix)] == prefix
+    if path.parts[: len(prefix)] != prefix or len(path.parts) <= len(prefix):
+        return None
+    try:
+        shards_root = root.resolve() / SHARD_RELATIVE_PREFIX
+        candidate = (root / path).resolve()
+    except (OSError, RuntimeError):
+        return None
+    if candidate == shards_root or not candidate.is_relative_to(shards_root):
+        return None
+    return candidate
 
 
 def _load_shards(root: Path, graph: dict) -> list[str]:
@@ -222,11 +231,12 @@ def _load_shards(root: Path, graph: dict) -> list[str]:
             warnings.append("ignored malformed shard index record")
             continue
         relative = shard["path"]
-        if not _shard_within_layout(relative):
+        shard_path = _shard_within_layout(root, relative)
+        if shard_path is None:
             warnings.append(f"ignored shard outside the layout: {relative}")
             continue
         try:
-            payload = _read_json(root / relative)
+            payload = _read_json(shard_path)
         except FileNotFoundError:
             warnings.append(f"shard missing: {relative}")
             continue

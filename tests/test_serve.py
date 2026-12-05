@@ -12,6 +12,10 @@ import json
 import os
 from pathlib import Path
 
+import pytest
+
+from atlas.serve import load_graph
+
 from tests.support import (
     EXPECTED_VERSION,
     copy_fixture,
@@ -690,6 +694,137 @@ def test_shard_paths_outside_the_locked_layout_warn_and_are_ignored(tmp_path):
     responses = messages(result)
     assert structured(responses[0])["found"] is False
     assert structured(responses[1])["found"] is True
+
+
+def test_symlinked_shard_outside_the_layout_warns_and_is_ignored(tmp_path):
+    root = built_python_repo(tmp_path)
+    graph_path = root / ".atlas" / "graph.json"
+    payload = json.loads(graph_path.read_text(encoding="utf-8"))
+    record = dict(payload["symbols"][0])
+    record.update(
+        {
+            "id": "symbol:outside.py#evil",
+            "name": "evil",
+            "qualified_name": "evil",
+            "path": "outside.py",
+        }
+    )
+    outside = tmp_path / "outside.json"
+    outside.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "key": "signatures-9999",
+                "section": "signatures",
+                "file": None,
+                "records": [record],
+            }
+        ),
+        encoding="utf-8",
+    )
+    shard = root / ".atlas" / "shards" / "signatures-9999.json"
+    shard.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        shard.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks require elevated privileges on this platform")
+
+    payload["shards"] = [
+        {
+            "key": "signatures-9999",
+            "path": ".atlas/shards/signatures-9999.json",
+            "section": "signatures",
+            "file": None,
+            "records": 1,
+        }
+    ]
+    graph_path.write_text(
+        json.dumps(payload, indent=2) + "\n", encoding="utf-8"
+    )
+
+    result = run_serve_session(
+        [
+            tool_call(
+                1, "resolve_symbol", {"query": "symbol:outside.py#evil"}
+            ),
+            tool_call(2, "resolve_symbol", {"query": "run"}),
+        ],
+        cwd=root,
+    )
+
+    assert result.returncode == 0, result.stderr
+    warnings = [line for line in result.stderr.splitlines() if line.strip()]
+    assert warnings == [
+        "atlas serve: warning: ignored shard outside the layout: "
+        ".atlas/shards/signatures-9999.json"
+    ]
+    responses = messages(result)
+    assert structured(responses[0])["found"] is False
+    assert structured(responses[1])["found"] is True
+
+
+def test_load_graph_rejects_shard_resolving_outside_shards_dir(
+    tmp_path, monkeypatch
+):
+    root = built_python_repo(tmp_path)
+    graph_path = root / ".atlas" / "graph.json"
+    payload = json.loads(graph_path.read_text(encoding="utf-8"))
+    record = dict(payload["symbols"][0])
+    record.update(
+        {
+            "id": "symbol:outside.py#evil",
+            "name": "evil",
+            "qualified_name": "evil",
+            "path": "outside.py",
+        }
+    )
+    shard = root / ".atlas" / "shards" / "signatures-9999.json"
+    shard.parent.mkdir(parents=True, exist_ok=True)
+    shard.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "key": "signatures-9999",
+                "section": "signatures",
+                "file": None,
+                "records": [record],
+            }
+        ),
+        encoding="utf-8",
+    )
+    payload["shards"] = [
+        {
+            "key": "signatures-9999",
+            "path": ".atlas/shards/signatures-9999.json",
+            "section": "signatures",
+            "file": None,
+            "records": 1,
+        }
+    ]
+    graph_path.write_text(
+        json.dumps(payload, indent=2) + "\n", encoding="utf-8"
+    )
+
+    outside = (tmp_path / "outside.json").resolve()
+    real_resolve = Path.resolve
+    target_shard = real_resolve(root) / ".atlas" / "shards" / "signatures-9999.json"
+
+    def fake_resolve(self: Path, strict: bool = False) -> Path:
+        resolved = real_resolve(self, strict=strict)
+        if resolved == target_shard:
+            return outside
+        return resolved
+
+    monkeypatch.setattr(Path, "resolve", fake_resolve)
+
+    loaded, warnings = load_graph(root)
+
+    assert warnings == [
+        "ignored shard outside the layout: .atlas/shards/signatures-9999.json"
+    ]
+    assert all(
+        symbol["id"] != "symbol:outside.py#evil" for symbol in loaded["symbols"]
+    )
 
 
 def test_missing_or_bad_shards_warn_but_graph_still_serves(tmp_path):
