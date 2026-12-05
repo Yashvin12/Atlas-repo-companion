@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import re
 from pathlib import Path
@@ -207,6 +208,7 @@ def test_check_fails_on_missing_or_tampered_shard(
     captured = capsys.readouterr()
     assert code == 1
     assert "drift" in captured.err.lower()
+    assert "Graph Shard" in captured.err
     assert "Traceback" not in captured.err
 
     # Corrupt / non-UTF-8 shard fails cleanly with drift.
@@ -215,6 +217,7 @@ def test_check_fails_on_missing_or_tampered_shard(
     captured = capsys.readouterr()
     assert code == 1
     assert "drift" in captured.err.lower()
+    assert "Graph Shard" in captured.err
     assert "Traceback" not in captured.err
 
     # Missing shard fails with drift.
@@ -223,4 +226,73 @@ def test_check_fails_on_missing_or_tampered_shard(
     captured = capsys.readouterr()
     assert code == 1
     assert "drift" in captured.err.lower()
+    assert "Graph Shard" in captured.err
     assert "Traceback" not in captured.err
+
+
+def test_check_fails_cleanly_on_oserror_without_leaking_absolute_paths(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    repo = _make_clean_repo(tmp_path)
+    real_read_text = Path.read_text
+    skill_path = (repo / "skills" / "greet-skill" / "SKILL.md").resolve()
+    graph_path = (repo / ".atlas" / "graph.json").resolve()
+    codemap_path = (repo / "CODEMAP.md").resolve()
+
+    for target, expected_snippet in (
+        (graph_path, ".atlas/graph.json"),
+        (skill_path, "broken trigger"),
+        (codemap_path, "CODEMAP.md"),
+    ):
+        def fake_read_text(
+            self: Path,
+            encoding: str | None = None,
+            errors: str | None = None,
+            blocked: Path = target,
+        ) -> str:
+            if self.resolve() == blocked:
+                raise PermissionError(
+                    errno.EACCES, "Permission denied", str(self.resolve())
+                )
+            return real_read_text(self, encoding=encoding, errors=errors)
+
+        monkeypatch.setattr(Path, "read_text", fake_read_text)
+        code = main(["check", str(repo)])
+        captured = capsys.readouterr()
+        assert code == 1
+        assert "Traceback" not in captured.err
+        assert str(tmp_path.resolve()) not in captured.err
+        assert repr(str(tmp_path.resolve()))[1:-1] not in captured.err
+        assert "Permission denied" in captured.err
+        assert expected_snippet in captured.err
+        monkeypatch.undo()
+
+    sharded = tmp_path / "sharded_oserror_repo"
+    sharded.mkdir()
+    lines = []
+    for index in range(1, 2050):
+        lines.append(f"def f{index:04d}() -> int:")
+        lines.append("    return 1")
+    (sharded / "many.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert run_build(str(sharded)) == 0
+    capsys.readouterr()
+
+    shard_file = sorted((sharded / ".atlas" / "shards").glob("*.json"))[0].resolve()
+    real_read_bytes = Path.read_bytes
+
+    def fake_read_bytes(self: Path) -> bytes:
+        if self.resolve() == shard_file:
+            raise PermissionError(
+                errno.EACCES, "Permission denied", str(self.resolve())
+            )
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", fake_read_bytes)
+    code = main(["check", str(sharded)])
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "Traceback" not in captured.err
+    assert str(tmp_path.resolve()) not in captured.err
+    assert repr(str(tmp_path.resolve()))[1:-1] not in captured.err
+    assert "Permission denied" in captured.err
+    assert "Graph Shard" in captured.err

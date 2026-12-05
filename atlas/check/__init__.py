@@ -8,7 +8,13 @@ from pathlib import Path
 
 from atlas.build import _assemble_graph, _parse_files, discover, source_sha
 from atlas.codemap import render_codemap
-from atlas.graph import SCHEMA_VERSION, graph_hash, pretty_json
+from atlas.graph import graph_hash, pretty_json, shard_payload
+
+
+def _error_detail(failure: Exception) -> str:
+    if isinstance(failure, OSError):
+        return failure.strerror or type(failure).__name__
+    return str(failure)
 
 
 def _check_broken_paths(root: Path, recorded_files: list[dict]) -> list[str]:
@@ -69,7 +75,9 @@ def _check_skill_triggers(root: Path) -> tuple[list[str], list[str]]:
         try:
             lines = skill_file.read_text(encoding="utf-8").splitlines()
         except (OSError, UnicodeError) as failure:
-            errors.append(f"broken trigger: cannot read {rel}: {failure}")
+            errors.append(
+                f"broken trigger: cannot read {rel}: {_error_detail(failure)}"
+            )
             continue
         if not lines or not lines[0].startswith("Trigger:"):
             errors.append(f"broken trigger: {rel} missing one-line 'Trigger:' header")
@@ -89,21 +97,19 @@ def _check_shard_drift(root: Path, shards: list[dict], fresh_hash: str) -> list[
         rel_shard = f".atlas/shards/{shard['key']}.json"
         shard_path = root / ".atlas" / "shards" / f"{shard['key']}.json"
         if not shard_path.is_file():
-            return [f"drift: missing shard {rel_shard}"]
-        expected_payload = {
-            "schema_version": SCHEMA_VERSION,
-            "key": shard["key"],
-            "section": shard["section"],
-            "file": shard["file"],
-            "records": shard["records"],
-        }
+            return [f"drift: missing Graph Shard {rel_shard}"]
+        expected_payload = shard_payload(shard)
         try:
             actual_bytes = shard_path.read_bytes()
         except OSError as failure:
-            return [f"drift: cannot read shard {rel_shard}: {failure}"]
+            return [
+                f"drift: cannot read Graph Shard {rel_shard}: "
+                f"{_error_detail(failure)}"
+            ]
         if actual_bytes != pretty_json(expected_payload):
             return [
-                f"drift: shard {rel_shard} is out of date with HEAD graph hash {fresh_hash}"
+                f"drift: Graph Shard {rel_shard} is out of date with HEAD "
+                f"graph hash {fresh_hash}"
             ]
     return []
 
@@ -134,7 +140,7 @@ def _check_drift(root: Path, codemap_path: Path, recorded_graph: dict) -> list[s
     try:
         actual_codemap = codemap_path.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as failure:
-        return [f"drift: cannot read CODEMAP.md: {failure}"]
+        return [f"drift: cannot read CODEMAP.md: {_error_detail(failure)}"]
     if actual_codemap != expected_codemap or recorded_graph.get("graph_hash") != fresh_hash:
         return [
             f"drift: CODEMAP.md is out of date with HEAD graph hash {fresh_hash}"
@@ -146,7 +152,7 @@ def _load_recorded_graph(graph_path: Path) -> tuple[dict | None, str | None]:
     try:
         recorded_graph = json.loads(graph_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as failure:
-        return None, f"invalid .atlas/graph.json: {failure}"
+        return None, f"invalid .atlas/graph.json: {_error_detail(failure)}"
 
     if not isinstance(recorded_graph, dict):
         return None, "invalid .atlas/graph.json: expected a JSON object"

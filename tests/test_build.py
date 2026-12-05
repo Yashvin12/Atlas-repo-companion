@@ -841,3 +841,59 @@ def test_conditional_python_imports_in_except_and_elif_are_recorded(tmp_path):
         ("main", "feature_a"),
         ("main", "feature_b"),
     }
+
+
+def test_conditional_same_name_python_fallback_bindings(tmp_path):
+    root = tmp_path / "conditional_same_name_repo"
+    root.mkdir()
+    (root / "local_mod.py").write_text(
+        "def run_local() -> int:\n    return 1\n", encoding="utf-8"
+    )
+    (root / "local_first.py").write_text(
+        "def run_first() -> int:\n    return 2\n", encoding="utf-8"
+    )
+    (root / "local_a.py").write_text(
+        "def shared_fn() -> int:\n    return 3\n\n"
+        "def clash() -> int:\n    return 4\n",
+        encoding="utf-8",
+    )
+    (root / "local_b.py").write_text(
+        "def shared_fn() -> int:\n    return 5\n\n"
+        "def clash() -> int:\n    return 6\n",
+        encoding="utf-8",
+    )
+    (root / "app.py").write_text(
+        "try:\n"
+        "    import local_mod as helper\n"
+        "except ImportError:\n"
+        "    import missing_mod as helper\n\n"
+        "try:\n"
+        "    from missing_first import run_first as first_fn\n"
+        "except ImportError:\n"
+        "    from local_first import run_first as first_fn\n\n"
+        "try:\n"
+        "    import local_a as shared_mod\n"
+        "except ImportError:\n"
+        "    import local_b as shared_mod\n\n"
+        "try:\n"
+        "    from local_a import clash as clash_fn\n"
+        "except ImportError:\n"
+        "    from local_b import clash as clash_fn\n\n\n"
+        "def caller_ok() -> None:\n"
+        "    helper.run_local()\n"
+        "    first_fn()\n\n\n"
+        "def caller_ambiguous() -> None:\n"
+        "    shared_mod.shared_fn()\n"
+        "    clash_fn()\n",
+        encoding="utf-8",
+    )
+
+    result = run_atlas("build", cwd=root)
+
+    assert result.returncode == 0, result.stderr
+    graph = _graph(root)
+    assert _calls(graph) == {
+        ("caller_ok", "run_local"),
+        ("caller_ok", "run_first"),
+    }
+

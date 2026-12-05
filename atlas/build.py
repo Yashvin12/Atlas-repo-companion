@@ -25,6 +25,7 @@ from atlas.graph import (
     TopologyEntry,
     graph_hash,
     pretty_json,
+    shard_payload,
 )
 from atlas.opaque import extract_imports
 from atlas.parse_python import parse_python
@@ -623,6 +624,49 @@ def _resolve_calls(
     return list(calls.values()), list(data_flow.values())
 
 
+def _resolve_binding_candidates(
+    parsed_file: ParsedFile,
+    bindings: list[Binding],
+    call_name: str,
+    *,
+    by_path: dict[str, ParsedFile],
+    python_modules: dict[str, str],
+    ts_files: set[str],
+    defaults: dict[str, str] | None = None,
+    kinds: set[str] | None = None,
+    via_receiver: bool = False,
+) -> list[str]:
+    """Return unique candidate symbol IDs across all bindings for one local name."""
+
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for binding in bindings:
+        target = _binding_target(parsed_file, binding, python_modules, ts_files)
+        if target is None:
+            continue
+        if (
+            not via_receiver
+            and binding.name == "default"
+            and defaults
+            and target in defaults
+        ):
+            symbol_id = defaults[target]
+            if symbol_id not in seen:
+                seen.add(symbol_id)
+                candidates.append(symbol_id)
+            continue
+        imported_name = call_name if via_receiver else (binding.name or call_name)
+        for symbol in by_path[target].symbols:
+            if symbol["name"] == imported_name and (
+                kinds is None or symbol["kind"] in kinds
+            ):
+                symbol_id = symbol["id"]
+                if symbol_id not in seen:
+                    seen.add(symbol_id)
+                    candidates.append(symbol_id)
+    return candidates
+
+
 def _resolve_call(
     parsed_file: ParsedFile,
     call: CallSite,
@@ -662,21 +706,21 @@ def _resolve_call(
             ]
             if len(candidates) == 1:
                 return candidates[0]["id"], "same-class"
-        binding = parsed_file.bindings.get(call.receiver)
-        if binding is None and "." in call.receiver:
-            binding = parsed_file.bindings.get(call.receiver.split(".", 1)[0])
-        if binding is not None:
-            target = _binding_target(
-                parsed_file, binding, python_modules, ts_files
+        bindings = parsed_file.bindings.get(call.receiver)
+        if not bindings and "." in call.receiver:
+            bindings = parsed_file.bindings.get(call.receiver.split(".", 1)[0])
+        if bindings:
+            candidates = _resolve_binding_candidates(
+                parsed_file,
+                bindings,
+                call.name,
+                by_path=by_path,
+                python_modules=python_modules,
+                ts_files=ts_files,
+                via_receiver=True,
             )
-            if target is not None:
-                candidates = [
-                    symbol
-                    for symbol in by_path[target].symbols
-                    if symbol["name"] == call.name
-                ]
-                if len(candidates) == 1:
-                    return candidates[0]["id"], "import"
+            if len(candidates) == 1:
+                return candidates[0], "import"
         return None
 
     kinds = {"class"} if call.kind == "new" else None
@@ -692,21 +736,22 @@ def _resolve_call(
     if len(same_file) > 1:
         return None
 
-    binding = parsed_file.bindings.get(call.name)
-    if binding is not None:
-        target = _binding_target(parsed_file, binding, python_modules, ts_files)
-        if target is not None:
-            if binding.name == "default" and target in defaults:
-                return defaults[target], "import"
-            imported_name = binding.name or call.name
-            candidates = [
-                symbol
-                for symbol in by_path[target].symbols
-                if symbol["name"] == imported_name
-                and (kinds is None or symbol["kind"] in kinds)
-            ]
-            if len(candidates) == 1:
-                return candidates[0]["id"], "import"
+    bindings = parsed_file.bindings.get(call.name)
+    if bindings:
+        candidates = _resolve_binding_candidates(
+            parsed_file,
+            bindings,
+            call.name,
+            by_path=by_path,
+            python_modules=python_modules,
+            ts_files=ts_files,
+            defaults=defaults,
+            kinds=kinds,
+        )
+        if len(candidates) == 1:
+            return candidates[0], "import"
+        if len(candidates) > 1:
+            return None
 
     if call.kind == "new":
         return None
@@ -903,15 +948,8 @@ def _write_outputs(
     if shards:
         shard_dir.mkdir(parents=True, exist_ok=True)
         for shard in shards:
-            payload = {
-                "schema_version": SCHEMA_VERSION,
-                "key": shard["key"],
-                "section": shard["section"],
-                "file": shard["file"],
-                "records": shard["records"],
-            }
             (shard_dir / f"{shard['key']}.json").write_bytes(
-                pretty_json(payload)
+                pretty_json(shard_payload(shard))
             )
     (atlas_dir / "graph.json").write_bytes(pretty_json(graph))
     (root / "CODEMAP.md").write_bytes(codemap_text.encode("utf-8"))
