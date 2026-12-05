@@ -124,6 +124,14 @@ def test_action_wrapper_is_pinned_and_forwards_to_atlas_check() -> None:
     action_file = Path(__file__).resolve().parent.parent / "atlas" / "check" / "action.yml"
     assert action_file.exists(), "atlas/check/action.yml must exist"
     content = action_file.read_text(encoding="utf-8")
-    assert "atlas check" in content
-    # Must contain a pinned 40-char git SHA (no floating @main or @latest)
-    assert re.search(r"[0-9a-f]{40}", content), "Action must pin atlas by 40-char SHA"
+
+    pin = re.search(
+        r'atlas-sha:\s*\n(?:.*\n)*?\s*default:\s*"([0-9a-f]{40})"',
+        content,
+    )
+    assert pin, "Action must pin atlas by a 40-character SHA"
+    assert not re.search(r"@(?:main|master|latest)\b", content)
+    assert re.search(
+        r'atlas check "\$\{\{ inputs\.path \}\}"',
+        content,
+    ), "Action must forward the path to atlas check"
