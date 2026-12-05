@@ -9,7 +9,7 @@ import subprocess
 
 import pytest
 
-from tests.support import EXPECTED_COMMANDS, EXPECTED_VERSION, ROOT, STUB_TICKETS
+from tests.support import EXPECTED_COMMANDS, EXPECTED_VERSION, ROOT
 
 COMMAND_LINE = re.compile(r"^\s{2,}(?P<name>[a-z]+)\s{2,}(?P<description>\S.*)$")
 
@@ -49,30 +49,6 @@ def test_no_arguments_prints_help_and_exits_zero(atlas):
     assert _command_help(result.stdout) == EXPECTED_COMMANDS
 
 
-@pytest.mark.parametrize(("command", "ticket"), sorted(STUB_TICKETS.items()))
-def test_unimplemented_command_is_a_clean_not_implemented_diagnostic(
-    atlas, command, ticket
-):
-    result = atlas(command)
-
-    assert result.returncode == 3
-    assert result.stdout == ""
-    assert "Traceback" not in result.stderr
-
-    lines = [line for line in result.stderr.splitlines() if line.strip()]
-    assert len(lines) == 1, result.stderr
-    diagnostic = lines[0]
-    assert "not implemented" in diagnostic.lower()
-    assert f"#{ticket}" in diagnostic
-    assert command in diagnostic
-
-
-def test_unimplemented_commands_share_the_same_exit_code(atlas):
-    exit_codes = {atlas(command).returncode for command in STUB_TICKETS}
-
-    assert exit_codes == {3}
-
-
 def test_build_help_documents_the_optional_path(atlas):
     result = atlas("build", "--help")
 
@@ -80,6 +56,16 @@ def test_build_help_documents_the_optional_path(atlas):
     assert result.stderr == ""
     assert "path" in result.stdout
     assert "Build the Code Graph" in result.stdout
+
+
+def test_export_help_documents_the_optional_path(atlas):
+    result = atlas("export", "--help")
+
+    assert result.returncode == 0
+    assert result.stderr == ""
+    assert "path" in result.stdout
+    assert "OKF Bundle" in result.stdout
+    assert "not implemented" not in result.stdout.lower()
 
 
 DOCKER = shutil.which("docker")

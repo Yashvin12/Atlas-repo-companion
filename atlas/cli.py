@@ -1,21 +1,17 @@
 """Atlas command line interface.
 
-`build`, `serve`, `check`, and `slim` are implemented; `export` remains a stub
-that reports the ticket that will implement it, so the CLI contract (version,
-help and failure behaviour) can be relied on before the remaining feature
-lands.
+`build`, `serve`, `check`, `slim`, and `export` are implemented behind one
+versioned entry point.  Each command keeps its own clean failure behaviour so
+the CLI contract is stable for tests and CI.
 """
 
 from __future__ import annotations
 
 import argparse
-import sys
 from typing import NamedTuple
 
 from atlas import __version__
 from atlas.slim import DEFAULT_MAX_COST_USD
-
-EXIT_NOT_IMPLEMENTED = 3
 
 
 class Command(NamedTuple):
@@ -84,7 +80,7 @@ def build_parser() -> argparse.ArgumentParser:
             description=command.description,
             formatter_class=_formatter,
         )
-        if command.name in ("build", "serve", "check", "slim"):
+        if command.name in ("build", "serve", "check", "slim", "export"):
             subparser.add_argument(
                 "path",
                 nargs="?",
@@ -150,12 +146,10 @@ def main(argv: list[str] | None = None) -> int:
             max_cost_usd=args.max_cost,
         )
 
-    command = next((item for item in COMMANDS if item.name == args.command), None)
-    if command is None:
-        parser.error(f"unknown command: {args.command}")
+    if args.command == "export":
+        from atlas.export import run_export
 
-    print(
-        f"atlas {command.name}: not implemented yet (owned by ticket #{command.ticket})",
-        file=sys.stderr,
-    )
-    return EXIT_NOT_IMPLEMENTED
+        return run_export(args.path)
+
+    parser.error(f"unknown command: {args.command}")
+    return 2
