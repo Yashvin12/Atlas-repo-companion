@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "base_commit": "844c39b",
+  "status": "frozen",
+  "unfreeze_reason": null,
+  "reviewed_by": null,
+  "files": {
+    "eval/prompts.json": "sha256:bd9877fbc7abcb13ae158997f4a40bad2038a86347676fe59de5228b344ac273",
+    "eval/repos.json": "sha256:2c990fc696d3bbef845aae58f60c8d5a057b34957bc9a63118fa8becfd9f4edc",
+    "eval/rubric.json": "sha256:afd6cc6773bec8cacbff06e76fe2a7effac1c3266ebaef58a491011f2d21f6d0",
+    "eval/tasks.json": "sha256:5aa72f6bd3be93b1c461e2c4ec3077406c07b2e9f7f6b2d59ec40d39da66d8ef"
+  },
+  "freeze_hash": "sha256:1c584443328d3c62c966ffd88acdedb2e8ea7b811d8fa2c5bf86e044ff13a827"
+}

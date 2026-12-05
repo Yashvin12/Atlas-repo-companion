@@ -1,0 +1,113 @@
+{
+  "schema_version": 1,
+  "pass_threshold": 1.0,
+  "required_answer_fields": [
+    "symbols",
+    "call_chain",
+    "signatures",
+    "files",
+    "explanation"
+  ],
+  "required_task_metrics": [
+    "accuracy",
+    "passed",
+    "steps",
+    "input_tokens",
+    "output_tokens",
+    "total_tokens"
+  ],
+  "required_scoreboard_metrics": [
+    "accuracy",
+    "passed",
+    "steps",
+    "input_tokens",
+    "output_tokens",
+    "total_tokens"
+  ],
+  "normalization": {
+    "paths": "posix_strip_leading_dot_slash",
+    "signatures": "collapse_whitespace",
+    "symbols": "exact_canonical_id"
+  },
+  "categories": {
+    "symbol": {
+      "description": "Every expected canonical symbol ID appears in `symbols` and every expected relative file path appears in `files`.",
+      "checks": {
+        "symbols": {
+          "rule": "fraction_present_in_answer_list",
+          "answer_field": "symbols",
+          "expected_field": "symbols"
+        },
+        "file_paths": {
+          "rule": "fraction_present_in_answer_list",
+          "answer_field": "files",
+          "expected_field": "file_paths"
+        }
+      },
+      "weights": {
+        "symbols": 0.7,
+        "file_paths": 0.3
+      }
+    },
+    "call_chain": {
+      "description": "The expected ordered `call_chain` appears as a contiguous ordered sequence in `answer.call_chain`, plus target `symbols` and `file_paths`.",
+      "checks": {
+        "call_chain": {
+          "rule": "ordered_contiguous_subsequence",
+          "answer_field": "call_chain",
+          "expected_field": "call_chain"
+        },
+        "symbols": {
+          "rule": "fraction_present_in_answer_list",
+          "answer_field": "symbols",
+          "expected_field": "symbols"
+        },
+        "file_paths": {
+          "rule": "fraction_present_in_answer_list",
+          "answer_field": "files",
+          "expected_field": "file_paths"
+        }
+      },
+      "weights": {
+        "call_chain": 0.6,
+        "symbols": 0.2,
+        "file_paths": 0.2
+      }
+    },
+    "signature": {
+      "description": "Every expected signature matches `answer.signatures[symbol_id]` after collapsing whitespace, plus target `symbols` and `file_paths`.",
+      "checks": {
+        "signatures": {
+          "rule": "normalized_signature_map_match",
+          "answer_field": "signatures",
+          "expected_field": "signatures",
+          "normalization": "collapse_whitespace"
+        },
+        "symbols": {
+          "rule": "fraction_present_in_answer_list",
+          "answer_field": "symbols",
+          "expected_field": "symbols"
+        },
+        "file_paths": {
+          "rule": "fraction_present_in_answer_list",
+          "answer_field": "files",
+          "expected_field": "file_paths"
+        }
+      },
+      "weights": {
+        "signatures": 0.6,
+        "symbols": 0.2,
+        "file_paths": 0.2
+      }
+    }
+  },
+  "aggregation": {
+    "passed_rule": "accuracy >= pass_threshold",
+    "scoreboard_accuracy": "mean(task.accuracy)",
+    "scoreboard_passed": "count(task.passed == true)",
+    "scoreboard_steps": "sum(task.steps)",
+    "scoreboard_input_tokens": "sum(task.input_tokens)",
+    "scoreboard_output_tokens": "sum(task.output_tokens)",
+    "scoreboard_total_tokens": "sum(task.total_tokens)"
+  }
+}

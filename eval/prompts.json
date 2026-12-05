@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "fixed_model_version": "claude-sonnet-4-20250514",
+  "max_steps": 15,
+  "temperature": 0,
+  "output_schema": {
+    "type": "object",
+    "required": [
+      "symbols",
+      "call_chain",
+      "signatures",
+      "files",
+      "explanation"
+    ],
+    "properties": {
+      "symbols": {
+        "type": "array",
+        "items": "string",
+        "description": "Canonical symbol IDs in the form symbol:<relative_path>#<SymbolName>."
+      },
+      "call_chain": {
+        "type": "array",
+        "items": "string",
+        "description": "Ordered canonical symbol IDs from the start Entry to the target symbol (empty list when not a call_chain task)."
+      },
+      "signatures": {
+        "type": "object",
+        "additionalProperties": "string",
+        "description": "Mapping of canonical symbol ID to exact whitespace-normalized signature string (empty object when not a signature task)."
+      },
+      "files": {
+        "type": "array",
+        "items": "string",
+        "description": "Repo-relative POSIX file paths containing the answer evidence."
+      },
+      "explanation": {
+        "type": "string",
+        "description": "Concise explanation grounded directly in tool outputs."
+      }
+    }
+  },
+  "modes": {
+    "atlas": {
+      "allowed_tools": [
+        "read_codemap",
+        "list_entries",
+        "resolve_symbol",
+        "get_callers",
+        "get_callees",
+        "search_signatures",
+        "read_file"
+      ],
+      "forbidden_paths": [
+        ".atlas/"
+      ],
+      "system_prompt": "You are evaluating code navigation with Atlas. Query the Code Graph first using `list_entries`, `resolve_symbol`, `get_callers`, `get_callees`, `search_signatures`, and `read_codemap`. Open source files with `read_file` only after the graph points you to them. Never read `.atlas/` directly. You have at most 15 steps. Return ONLY a single JSON object with keys `symbols`, `call_chain`, `signatures`, `files`, `explanation`. Use canonical `symbol:<relative_path>#<SymbolName>` IDs and repo-relative POSIX paths.",
+      "user_prompt_template": "Task ID: {task_id}\nRepository: {repo} (SHA: {repo_sha})\nCategory: {category}\nStart Entry: {start_entry_json}\n\nQuestion:\n{question}\n\nRespond with JSON containing keys `symbols`, `call_chain`, `signatures`, `files`, and `explanation`."
+    },
+    "grep_only": {
+      "allowed_tools": [
+        "list_files",
+        "grep_search",
+        "read_file"
+      ],
+      "forbidden_paths": [
+        ".atlas/",
+        "CODEMAP.md"
+      ],
+      "system_prompt": "You are evaluating code navigation using grep-only search. Use only `list_files`, `grep_search`, and `read_file` to inspect the repository. Do not attempt to read `.atlas/` or `CODEMAP.md`. You have at most 15 steps. Return ONLY a single JSON object with keys `symbols`, `call_chain`, `signatures`, `files`, `explanation`. Format symbol IDs canonically as `symbol:<relative_path>#<SymbolName>` and use repo-relative POSIX file paths.",
+      "user_prompt_template": "Task ID: {task_id}\nRepository: {repo} (SHA: {repo_sha})\nCategory: {category}\nStart Entry: {start_entry_json}\n\nQuestion:\n{question}\n\nRespond with JSON containing keys `symbols`, `call_chain`, `signatures`, `files`, and `explanation`."
+    }
+  }
+}
