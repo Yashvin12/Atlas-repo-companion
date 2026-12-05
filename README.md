@@ -1,0 +1,139 @@
+# Atlas
+
+Atlas makes a repository navigable for humans and coding agents. It builds an
+offline, deterministic Code Graph from tree-sitter, renders it as `CODEMAP.md`,
+answers read-only graph queries through a local MCP Serve over stdio, and
+enforces the result with Check. Slim keeps the root instruction file small by
+relocating detail into Triggered Skills without deleting knowledge.
+
+## Status
+
+Implemented: `atlas build`, `atlas serve`, `atlas check`, and `atlas slim`.
+`atlas export` is still the Issue #8 stub and exits with code 3.
+
+Build, Serve, and Check are offline and key-free. Optional phrasing in Slim
+(and Export, when implemented) may use an LLM, behind a cost cap.
+
+## Requirements
+
+- Python 3.13 (`>=3.13,<3.14`)
+- `uv` (recommended)
+- No API keys for the default workflow
+
+## Setup
+
+```sh
+uv sync
+uv run atlas --version
+```
+
+If you use a plain virtual environment instead:
+
+```sh
+python -m venv .venv
+# activate it for your shell
+python -m pip install -e . pytest==9.2.0
+python -m pytest -q
+```
+
+Do not relax the `requires-python` pin to work around a local interpreter
+mismatch; use Python 3.13 so CI, Docker, and the grammar wheels match.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `atlas build [path]` | Build `.atlas/graph.json` plus Graph Shards and render `CODEMAP.md`. Offline and deterministic. |
+| `atlas serve [path]` | Start the read-only Serve MCP server over stdio. |
+| `atlas check [path]` | Fail on broken paths, stale signatures, broken skill triggers, or Drift. |
+| `atlas slim [path]` | Relocate root-instruction detail into Triggered Skills to hold the Lean AGENTS budget. |
+| `atlas export` | Not implemented yet (Issue #8 stub). |
+
+`atlas --help` lists the commands, and `atlas <command> --help` shows the
+options for one command.
+
+## Slim
+
+```sh
+atlas slim [path] [--input AGENTS.md] [--no-llm] [--max-cost 1.00]
+```
+
+`path` defaults to `.`. `--input` (also accepted as `--source`) is a
+repo-relative instruction file and defaults to `AGENTS.md`. The command
+rewrites that file into a Lean AGENTS skeleton and writes one Triggered Skill
+for every relocated block.
+
+Slim guarantees:
+
+- The root file has the fixed `Map`, `Commands`, and `Query first, then read`
+  sections and stays at or below 60 lines / ~1,500 tokens.
+- Every relocated block's content is preserved in `skills/<slug>/SKILL.md`. Each
+  generated skill starts with a one-line `Trigger:`, the generated marker, and
+  a back-pointer to the section's origin:
+
+  ```md
+  Trigger: when working on <section>.
+
+  <!-- atlas-slim: generated -->
+  Back-pointer: AGENTS.md#<anchor>
+
+  <original block, unchanged>
+  ```
+
+  The back-pointer uses the input path, so a custom `--input` remains
+  traceable.
+
+- Existing user-authored skills are never overwritten or removed. Name
+  collisions get deterministic suffixes (`architecture-2`, and so on). Running
+  the same command again is idempotent.
+- If `.atlas/graph.json` already exists and Slim changes the repository, Slim
+  rebuilds the graph and `CODEMAP.md` so Check stays meaningful. It never
+  creates the graph from scratch.
+- `--no-llm` skips the cost gate and needs no keys. The CLI's default path is
+  also key-free and uses deterministic Trigger heuristics. A `TriggerPhraser`
+  hook can be injected programmatically for optional phrasing; it may only
+  propose the one-line Trigger and never rewrites block content or supplies
+  structural facts (topology, signatures, or call edges).
+- The default `--max-cost` is `1.00` USD. Before any optional phrasing call or
+  write, Slim estimates input/output tokens and aborts with exit 1 if the
+  estimate exceeds the cap. `--no-llm` bypasses that gate.
+- Input paths must stay inside the repository; absolute paths and `..` are
+  rejected. Missing or empty inputs, invalid cost caps, and budget aborts fail
+  cleanly with an `atlas slim:` message and no traceback.
+
+Typical flow:
+
+```sh
+uv run atlas build .
+uv run atlas slim --no-llm .
+uv run atlas check .
+```
+
+`atlas check` requires an existing `.atlas/graph.json` and `CODEMAP.md`, so run
+`atlas build` first. Check validates paths, signatures, generated skill
+triggers, and Drift; Slim itself enforces the line and token budget.
+
+## Testing
+
+```sh
+uv run pytest -q -rs
+uv run python -m eval.freeze --verify
+uv run python -m compileall -q atlas
+```
+
+Tests exercise the CLI process boundary, with focused Slim tests for content
+preservation. The Eval Suite is frozen: do not edit its task list, fixtures,
+prompts, or rubric to fit an implementation change.
+See `eval/README.md` for the freeze policy and `python -m eval.freeze --verify`
+for the integrity check.
+
+## Layout
+
+- `atlas/` - CLI, build, Serve, Check, and Slim implementation.
+- `eval/` - frozen Eval Suite and integrity guard.
+- `tests/` - CLI-level tests plus focused Slim relocation and preservation tests.
+- `skills/<name>/SKILL.md` - generated Triggered Skills from `atlas slim`.
+- `.atlas/` and `CODEMAP.md` - generated by `atlas build`; never hand-edit.
+- `docs/adr/` - locked architecture decisions.
+- `AGENTS.md` - Lean AGENTS instructions for agents working in this repo.
+- `GLOSSARY.md` - project vocabulary; use its terms without synonyms.

@@ -1,8 +1,9 @@
 """Atlas command line interface.
 
-`build` and `serve` are implemented; `check`, `slim`, and `export` are stubs
-that report the ticket that will implement them, so the CLI contract (version,
-help and failure behaviour) can be relied on before the features land.
+`build`, `serve`, `check`, and `slim` are implemented; `export` remains a stub
+that reports the ticket that will implement it, so the CLI contract (version,
+help and failure behaviour) can be relied on before the remaining feature
+lands.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import sys
 from typing import NamedTuple
 
 from atlas import __version__
+from atlas.slim import DEFAULT_MAX_COST_USD
 
 EXIT_NOT_IMPLEMENTED = 3
 
@@ -82,12 +84,35 @@ def build_parser() -> argparse.ArgumentParser:
             description=command.description,
             formatter_class=_formatter,
         )
-        if command.name in ("build", "serve", "check"):
+        if command.name in ("build", "serve", "check", "slim"):
             subparser.add_argument(
                 "path",
                 nargs="?",
                 default=".",
                 help="repository root directory (default: .)",
+            )
+        if command.name == "slim":
+            subparser.add_argument(
+                "--input",
+                "--source",
+                dest="input",
+                default="AGENTS.md",
+                help="root instruction file, relative to the repository (default: AGENTS.md)",
+            )
+            subparser.add_argument(
+                "--no-llm",
+                action="store_true",
+                help="use the deterministic heuristic path; no API keys required",
+            )
+            subparser.add_argument(
+                "--max-cost",
+                type=float,
+                default=DEFAULT_MAX_COST_USD,
+                metavar="USD",
+                help=(
+                    "abort before any LLM call when the estimated cost exceeds "
+                    f"this cap (default: {DEFAULT_MAX_COST_USD:.2f})"
+                ),
             )
     return parser
 
@@ -114,6 +139,16 @@ def main(argv: list[str] | None = None) -> int:
         from atlas.check import run_check
 
         return run_check(args.path)
+
+    if args.command == "slim":
+        from atlas.slim import run_slim
+
+        return run_slim(
+            args.path,
+            input_path=args.input,
+            no_llm=args.no_llm,
+            max_cost_usd=args.max_cost,
+        )
 
     command = next((item for item in COMMANDS if item.name == args.command), None)
     if command is None:
