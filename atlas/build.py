@@ -79,6 +79,119 @@ OPAQUE_LANGUAGES = {
     ".rb": "ruby",
 }
 
+# Any remaining code language is still an Opaque File, per ADR-0003. The map
+# only improves the label; unknown suffixes fall back to the suffix itself.
+OPAQUE_LANGUAGE_NAMES = {
+    ".php": "php",
+    ".kt": "kotlin",
+    ".kts": "kotlin",
+    ".swift": "swift",
+    ".scala": "scala",
+    ".sc": "scala",
+    ".cs": "csharp",
+    ".fs": "fsharp",
+    ".fsx": "fsharp",
+    ".vb": "vb",
+    ".pl": "perl",
+    ".pm": "perl",
+    ".lua": "lua",
+    ".r": "r",
+    ".dart": "dart",
+    ".ex": "elixir",
+    ".exs": "elixir",
+    ".erl": "erlang",
+    ".hrl": "erlang",
+    ".hs": "haskell",
+    ".clj": "clojure",
+    ".cljs": "clojure",
+    ".cljc": "clojure",
+    ".sh": "shell",
+    ".bash": "shell",
+    ".zsh": "shell",
+    ".fish": "shell",
+    ".ps1": "powershell",
+    ".vue": "vue",
+    ".svelte": "svelte",
+    ".sql": "sql",
+    ".zig": "zig",
+    ".nim": "nim",
+    ".jl": "julia",
+    ".groovy": "groovy",
+    ".sol": "solidity",
+    ".proto": "protobuf",
+    ".graphql": "graphql",
+    ".gql": "graphql",
+}
+
+# Non-code artifacts stay in Topology only; they are not Opaque Files.
+NON_CODE_SUFFIXES = {
+    ".md",
+    ".markdown",
+    ".mdx",
+    ".rst",
+    ".txt",
+    ".adoc",
+    ".org",
+    ".json",
+    ".jsonc",
+    ".json5",
+    ".yaml",
+    ".yml",
+    ".toml",
+    ".ini",
+    ".cfg",
+    ".conf",
+    ".properties",
+    ".lock",
+    ".csv",
+    ".tsv",
+    ".xml",
+    ".html",
+    ".htm",
+    ".css",
+    ".scss",
+    ".sass",
+    ".less",
+    ".svg",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".ico",
+    ".bmp",
+    ".tiff",
+    ".pdf",
+    ".woff",
+    ".woff2",
+    ".ttf",
+    ".otf",
+    ".eot",
+    ".mp3",
+    ".mp4",
+    ".webm",
+    ".wav",
+    ".zip",
+    ".gz",
+    ".tar",
+    ".jar",
+    ".whl",
+    ".pyc",
+    ".pyo",
+    ".so",
+    ".dll",
+    ".exe",
+    ".dylib",
+    ".bin",
+    ".dat",
+    ".db",
+    ".sqlite",
+    ".map",
+    ".log",
+    ".diff",
+    ".patch",
+}
+
 TS_EXTENSIONS = (
     ".ts",
     ".tsx",
@@ -261,6 +374,15 @@ def _parse_files(
             parsed.append(parsed_file)
         elif suffix in OPAQUE_LANGUAGES:
             language = OPAQUE_LANGUAGES[suffix]
+            topology.append(TopologyEntry(relative, language, binary))
+            if binary:
+                continue
+            text = data.decode("utf-8", errors="replace")
+            parsed.append(
+                _opaque_parsed(relative, language, _line_count(text), text)
+            )
+        elif suffix and suffix not in NON_CODE_SUFFIXES:
+            language = OPAQUE_LANGUAGE_NAMES.get(suffix, suffix.lstrip("."))
             topology.append(TopologyEntry(relative, language, binary))
             if binary:
                 continue
