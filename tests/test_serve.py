@@ -189,8 +189,11 @@ def test_ambiguous_bare_name_returns_candidates_without_edges(tmp_path):
     assert traversal["found"] is False
     assert traversal["reason"] == "ambiguous"
     assert traversal["direction"] == "callees"
+    assert traversal["depth"] == 1
+    assert traversal["symbol"] is None
     assert traversal["nodes"] == []
     assert traversal["edges"] == []
+    assert traversal["truncated"] is False
 
 
 def test_get_callers_defaults_to_one_hop(tmp_path):
@@ -217,6 +220,63 @@ def test_get_callers_defaults_to_one_hop(tmp_path):
         }
     ]
     assert callers["truncated"] is False
+
+
+def test_parallel_call_sites_return_every_edge_but_one_node(tmp_path):
+    root = tmp_path / "parallel_calls_repo"
+    root.mkdir()
+    (root / "calls.py").write_text(
+        "def run() -> None:\n"
+        "    pass\n"
+        "\n"
+        "\n"
+        "def main() -> None:\n"
+        "    run()\n"
+        "    run()\n",
+        encoding="utf-8",
+    )
+    build = run_atlas("build", cwd=root)
+    assert build.returncode == 0, build.stderr
+
+    callees = serve_one(root, "get_callees", {"symbol": "main", "depth": 1})
+    assert [node["id"] for node in callees["nodes"]] == [
+        "symbol:calls.py#main",
+        "symbol:calls.py#run",
+    ]
+    assert callees["edges"] == [
+        {
+            "from": "symbol:calls.py#main",
+            "to": "symbol:calls.py#run",
+            "line": 6,
+            "depth": 1,
+        },
+        {
+            "from": "symbol:calls.py#main",
+            "to": "symbol:calls.py#run",
+            "line": 7,
+            "depth": 1,
+        },
+    ]
+
+    callers = serve_one(root, "get_callers", {"symbol": "run", "depth": 1})
+    assert [node["id"] for node in callers["nodes"]] == [
+        "symbol:calls.py#run",
+        "symbol:calls.py#main",
+    ]
+    assert callers["edges"] == [
+        {
+            "from": "symbol:calls.py#main",
+            "to": "symbol:calls.py#run",
+            "line": 6,
+            "depth": 1,
+        },
+        {
+            "from": "symbol:calls.py#main",
+            "to": "symbol:calls.py#run",
+            "line": 7,
+            "depth": 1,
+        },
+    ]
 
 
 def test_get_callees_one_hop_and_depth_two(tmp_path):
@@ -325,8 +385,11 @@ def test_unknown_call_target_is_structured_not_found_with_no_edges(tmp_path):
         "reason": "not_found",
         "candidates": [],
         "direction": "callers",
+        "depth": 2,
+        "symbol": None,
         "nodes": [],
         "edges": [],
+        "truncated": False,
     }
 
 
@@ -571,6 +634,64 @@ def test_malformed_shard_records_warn_and_are_ignored(tmp_path):
     assert structured(messages(result)[0])["count"] == 0
 
 
+def test_shard_paths_outside_the_locked_layout_warn_and_are_ignored(tmp_path):
+    root = built_python_repo(tmp_path)
+    graph_path = root / ".atlas" / "graph.json"
+    payload = json.loads(graph_path.read_text(encoding="utf-8"))
+    record = dict(payload["symbols"][0])
+    record.update(
+        {
+            "id": "symbol:outside.py#evil",
+            "name": "evil",
+            "qualified_name": "evil",
+            "path": "outside.py",
+        }
+    )
+    (root / "outside.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "key": "signatures-9999",
+                "section": "signatures",
+                "file": None,
+                "records": [record],
+            }
+        ),
+        encoding="utf-8",
+    )
+    payload["shards"] = [
+        {
+            "key": "signatures-9999",
+            "path": "outside.json",
+            "section": "signatures",
+            "file": None,
+            "records": 1,
+        }
+    ]
+    graph_path.write_text(
+        json.dumps(payload, indent=2) + "\n", encoding="utf-8"
+    )
+
+    result = run_serve_session(
+        [
+            tool_call(
+                1, "resolve_symbol", {"query": "symbol:outside.py#evil"}
+            ),
+            tool_call(2, "resolve_symbol", {"query": "run"}),
+        ],
+        cwd=root,
+    )
+
+    assert result.returncode == 0, result.stderr
+    warnings = [line for line in result.stderr.splitlines() if line.strip()]
+    assert warnings == [
+        "atlas serve: warning: ignored shard outside the layout: outside.json"
+    ]
+    responses = messages(result)
+    assert structured(responses[0])["found"] is False
+    assert structured(responses[1])["found"] is True
+
+
 def test_missing_or_bad_shards_warn_but_graph_still_serves(tmp_path):
     root = built_python_repo(tmp_path)
     graph_path = root / ".atlas" / "graph.json"
@@ -663,6 +784,38 @@ def test_capped_graph_answers_every_entry_and_signature_from_shards(tmp_path):
     assert {"entries", "signatures"} <= shard_sections
     assert all((root / shard["path"]).is_file() for shard in payload["shards"])
 
+    shard_entries: list[dict] = []
+    shard_symbols: list[dict] = []
+    for shard in payload["shards"]:
+        shard_payload = json.loads(
+            (root / shard["path"]).read_text(encoding="utf-8")
+        )
+        if shard["section"] == "entries":
+            shard_entries.extend(shard_payload["records"])
+        elif shard["section"] == "signatures":
+            shard_symbols.extend(shard_payload["records"])
+
+    shard_entry_ids = {entry["id"] for entry in shard_entries}
+    shard_symbol_ids = {symbol["id"] for symbol in shard_symbols}
+    assert shard_entry_ids
+    assert shard_symbol_ids
+
+    # Remove every record that the shards carry, so Serve can only answer by
+    # reading the shard files rather than graph.json alone.
+    payload["entries"] = [
+        entry for entry in payload["entries"] if entry["id"] not in shard_entry_ids
+    ]
+    payload["symbols"] = [
+        symbol
+        for symbol in payload["symbols"]
+        if symbol["id"] not in shard_symbol_ids
+    ]
+    (root / ".atlas" / "graph.json").write_text(
+        json.dumps(payload), encoding="utf-8"
+    )
+    expected_entries = payload["entries"] + shard_entries
+    expected_symbols = payload["symbols"] + shard_symbols
+
     result = run_serve_session(
         [
             tool_call(1, "list_entries"),
@@ -688,10 +841,10 @@ def test_capped_graph_answers_every_entry_and_signature_from_shards(tmp_path):
         for kind in ("cli", "route", "export")
         for item in entries["groups"][kind]
     ]
-    assert entries["count"] == len(payload["entries"]) == 1000
+    assert entries["count"] == len(expected_entries) == 1000
     assert len(flattened) == 1000
     assert {item["id"] for item in flattened} == {
-        entry["id"] for entry in payload["entries"]
+        entry["id"] for entry in expected_entries
     }
     last = next(
         item
@@ -701,14 +854,14 @@ def test_capped_graph_answers_every_entry_and_signature_from_shards(tmp_path):
     assert last["target"] == "symbol:mod_1000.py#cmd_1000"
     assert last["target_symbol"] == next(
         symbol
-        for symbol in payload["symbols"]
+        for symbol in expected_symbols
         if symbol["id"] == "symbol:mod_1000.py#cmd_1000"
     )
 
     signatures = structured(responses[1])
     assert signatures["count"] == 1000
     assert {symbol["id"] for symbol in signatures["matches"]} == {
-        symbol["id"] for symbol in payload["symbols"]
+        symbol["id"] for symbol in expected_symbols
     }
 
     resolved = structured(responses[2])

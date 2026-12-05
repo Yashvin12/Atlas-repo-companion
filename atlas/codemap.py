@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
-from atlas.graph import CapFailure, TopologyEntry
+from atlas.graph import (
+    ENTRY_KINDS,
+    MAX_CALL_DEPTH,
+    CapFailure,
+    TopologyEntry,
+)
 
 MAX_CODEMAP_LINES = 2000
 MAX_CODEMAP_BYTES = 60 * 1024
 SIGNATURE_CHUNK = 100
 CHAIN_RENDER_LIMIT = 5000
 VISIBLE_ENTRIES_PER_KIND = 5
+ENTRY_TITLES = {"cli": "CLI", "route": "Routes", "export": "Exports"}
 
 
 def _within_cap(text: str) -> bool:
@@ -117,7 +123,7 @@ def _entry_line(entry: dict) -> str:
 
 def _visible_entries(entries: list[dict]) -> list[dict]:
     visible: list[dict] = []
-    for kind in ("cli", "route", "export"):
+    for kind in ENTRY_KINDS:
         visible.extend(
             [entry for entry in entries if entry["kind"] == kind][
                 :VISIBLE_ENTRIES_PER_KIND
@@ -130,8 +136,8 @@ def _entries_lines(graph: dict, spill_entries: bool) -> list[str]:
     entries = graph["entries"]
     visible = _visible_entries(entries) if spill_entries else entries
     lines: list[str] = []
-    for kind, title in (("cli", "CLI"), ("route", "Routes"), ("export", "Exports")):
-        lines.append(f"### {title}")
+    for kind in ENTRY_KINDS:
+        lines.append(f"### {ENTRY_TITLES[kind]}")
         matching = [entry for entry in visible if entry["kind"] == kind]
         if not matching:
             lines.append("_None._")
@@ -142,7 +148,7 @@ def _entries_lines(graph: dict, spill_entries: bool) -> list[str]:
         visible_ids = {entry["id"] for entry in visible}
         hidden = [entry for entry in entries if entry["id"] not in visible_ids]
         if hidden:
-            counts = {"cli": 0, "route": 0, "export": 0}
+            counts = {kind: 0 for kind in ENTRY_KINDS}
             for entry in hidden:
                 counts[entry["kind"]] = counts.get(entry["kind"], 0) + 1
             lines.append(
@@ -213,7 +219,7 @@ def _build_chains(graph: dict) -> list[dict]:
             )
             budget -= 1
             further = adjacency.get(symbol_id, [])
-            if depth >= 3:
+            if depth >= MAX_CALL_DEPTH:
                 if further:
                     nodes.append(
                         {

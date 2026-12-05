@@ -13,6 +13,12 @@ from dataclasses import dataclass, field
 
 SCHEMA_VERSION = 1
 
+# ADR-0007 caps call chains at depth 3; Serve exposes the same maximum.
+MAX_CALL_DEPTH = 3
+
+# Documented Entry kinds, in CODEMAP rendering order.
+ENTRY_KINDS = ("cli", "route", "export")
+
 
 @dataclass(frozen=True)
 class ImportRecord:
@@ -153,6 +159,61 @@ def symbol_record(
         "exported": exported,
         "decorators": list(decorators),
     }
+
+
+def is_symbol_record(record: object) -> bool:
+    """Return whether a value has the required Code Graph symbol fields."""
+
+    return (
+        isinstance(record, dict)
+        and _is_text(record.get("id"))
+        and _is_text(record.get("kind"))
+        and _is_text(record.get("name"))
+        and _is_text(record.get("qualified_name"))
+        and _is_text(record.get("path"))
+        and _is_integer(record.get("line"))
+        and _is_integer(record.get("end_line"))
+        and _is_text(record.get("signature"))
+        and isinstance(record.get("exported"), bool)
+        and isinstance(record.get("decorators"), list)
+    )
+
+
+def is_entry_record(record: object) -> bool:
+    """Return whether a value has the required Code Graph Entry fields."""
+
+    return (
+        isinstance(record, dict)
+        and _is_text(record.get("id"))
+        and _is_text(record.get("kind"))
+        and _is_text(record.get("name"))
+        and _is_text(record.get("path"))
+        and _is_integer(record.get("line"))
+        and (record.get("target") is None or _is_text(record.get("target")))
+    )
+
+
+def is_edge_record(record: object) -> bool:
+    """Return whether a value has the required Code Graph edge fields."""
+
+    if (
+        not isinstance(record, dict)
+        or record.get("kind") not in ("defines", "imports", "calls")
+        or not _is_text(record.get("from"))
+        or not _is_text(record.get("to"))
+    ):
+        return False
+    if record["kind"] in ("imports", "calls"):
+        return _is_integer(record.get("line"))
+    return True
+
+
+def _is_text(value: object) -> bool:
+    return isinstance(value, str)
+
+
+def _is_integer(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def end_line(node) -> int:
