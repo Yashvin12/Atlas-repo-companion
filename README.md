@@ -89,11 +89,15 @@ Slim guarantees:
 - If `.atlas/graph.json` already exists and Slim changes the repository, Slim
   rebuilds the graph and `CODEMAP.md` so Check stays meaningful. It never
   creates the graph from scratch.
-- `--no-llm` skips the cost gate and needs no keys. The CLI's default path is
-  also key-free and uses deterministic Trigger heuristics. A `TriggerPhraser`
-  hook can be injected programmatically for optional phrasing; it may only
-  propose the one-line Trigger and never rewrites block content or supplies
-  structural facts (topology, signatures, or call edges).
+- The default workflow needs no keys and uses deterministic Trigger heuristics.
+  If `ANTHROPIC_API_KEY` is set, Slim opts into Anthropic Messages API
+  phrasing for the Trigger lines; set `ATLAS_SLIM_MODEL` to override the
+  default model and `ATLAS_SLIM_BASE_URL` for a compatible endpoint. The
+  request contains only the relocated heading and body and
+  never supplies structural facts (topology, signatures, or call edges).
+  `--no-llm` forces the heuristic path, bypasses the cost gate, and makes no
+  network calls. A `TriggerPhraser` hook can also be injected programmatically;
+  it may only propose the one-line Trigger and never rewrite block content.
 - The default `--max-cost` is `1.00` USD. Before any optional phrasing call or
   write, Slim estimates input/output tokens and aborts with exit 1 if the
   estimate exceeds the cap. `--no-llm` bypasses that gate.
