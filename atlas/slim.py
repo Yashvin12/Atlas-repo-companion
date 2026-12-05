@@ -132,7 +132,8 @@ def estimate_slim_cost(blocks: list[SlimBlock] | tuple[SlimBlock, ...]) -> SlimC
     output_tokens = 16
     for block in blocks:
         input_tokens += estimate_tokens(block.raw) + 32
-        output_tokens += 32
+        # The provider caps each Trigger response at 64 tokens.
+        output_tokens += 64
     cost = (
         input_tokens / 1_000_000 * INPUT_COST_PER_MILLION
         + output_tokens / 1_000_000 * OUTPUT_COST_PER_MILLION
@@ -592,8 +593,16 @@ def run_slim(
     input_path: str = "AGENTS.md",
     no_llm: bool = False,
     max_cost_usd: float = DEFAULT_MAX_COST_USD,
+    phraser: TriggerPhraser | None = None,
 ) -> int:
     """CLI entry point for ``atlas slim``."""
+
+    if not no_llm and phraser is None:
+        # The optional provider is opt-in through ANTHROPIC_API_KEY.  Without
+        # the key this stays on the deterministic, key-free heuristic path.
+        from atlas.slim_llm import trigger_phraser_from_environment
+
+        phraser = trigger_phraser_from_environment()
 
     try:
         report = slim_repository(
@@ -601,6 +610,7 @@ def run_slim(
             input_path=input_path,
             no_llm=no_llm,
             max_cost_usd=max_cost_usd,
+            phraser=phraser,
         )
     except SlimBudgetError as exc:
         print(f"atlas slim: {exc}", file=sys.stderr)

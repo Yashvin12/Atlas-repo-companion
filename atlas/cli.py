@@ -98,7 +98,10 @@ def build_parser() -> argparse.ArgumentParser:
             subparser.add_argument(
                 "--no-llm",
                 action="store_true",
-                help="use the deterministic heuristic path; no API keys required",
+                help=(
+                    "force the deterministic heuristic path; no API keys or "
+                    "network required"
+                ),
             )
             subparser.add_argument(
                 "--max-cost",
