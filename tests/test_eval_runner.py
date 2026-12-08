@@ -404,6 +404,183 @@ def test_model_clients_scripted_factory_and_provider_http_adapters() -> None:
     assert gem_resp.output_tokens == 9
 
 
+def test_gemini_client_supports_google_api_key_sanitizes_tools_and_preserves_thought_signature(
+    monkeypatch,
+) -> None:
+    from eval.models import GeminiModelClient, create_model_client
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("GOOGLE_API_KEY", "google-studio-key")
+
+    seen: list[tuple[str, dict, dict]] = []
+
+    def fake_gemini(url: str, headers: dict, payload: dict) -> dict:
+        seen.append((url, headers, payload))
+        if len(seen) == 1:
+            return {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"text": "internal reasoning", "thought": True},
+                                {
+                                    "functionCall": {"name": "list_entries", "args": {}},
+                                    "thoughtSignature": "sig-123",
+                                },
+                            ]
+                        },
+                        "finishReason": "STOP",
+                    }
+                ],
+                "usageMetadata": {"promptTokenCount": 12, "candidatesTokenCount": 4},
+            }
+        return {
+            "candidates": [
+                {
+                    "content": {"parts": [{"text": '{"symbols": []}'}]},
+                    "finishReason": "STOP",
+                }
+            ],
+            "usageMetadata": {"promptTokenCount": 18, "candidatesTokenCount": 6},
+        }
+
+    client = GeminiModelClient("gemini-3-flash-preview", transport=fake_gemini)
+    first = client.generate(
+        system_prompt="sys",
+        messages=[{"role": "user", "content": "q"}],
+        tools=[
+            {
+                "name": "list_entries",
+                "description": "List entries",
+                "inputSchema": {"type": "object", "properties": {}, "required": []},
+            },
+            {
+                "name": "read_file",
+                "description": "Read slice",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "start_line": {"type": "integer", "minimum": 1, "default": 1},
+                    },
+                    "required": ["path"],
+                },
+            },
+        ],
+    )
+    assert first.text == ""
+    assert len(first.tool_calls) == 1
+    assert first.tool_calls[0].thought_signature == "sig-123"
+    assert seen[0][1]["x-goog-api-key"] == "google-studio-key"
+
+    declarations = seen[0][2]["tools"][0]["functionDeclarations"]
+    assert "parameters" not in declarations[0]
+    assert "minimum" not in declarations[1]["parameters"]["properties"]["start_line"]
+    assert "default" not in declarations[1]["parameters"]["properties"]["start_line"]
+
+    second = client.generate(
+        system_prompt="sys",
+        messages=[
+            {"role": "user", "content": "q"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "gemini-call-2",
+                        "name": "list_entries",
+                        "arguments": {},
+                        "thought_signature": first.tool_calls[0].thought_signature,
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "gemini-call-2", "name": "list_entries", "content": "{}"},
+        ],
+        tools=[],
+    )
+    assert second.text == '{"symbols": []}'
+    assert seen[1][2]["contents"][1]["parts"][0]["thoughtSignature"] == "sig-123"
+
+    with pytest.raises(ValueError, match="plain ASCII"):
+        GeminiModelClient("gemini-3-flash-preview", api_key="bad\u2014key")
+
+    aq_urls: list[str] = []
+
+    def fake_aq(url: str, headers: dict, payload: dict) -> dict:
+        aq_urls.append(url)
+        return {
+            "candidates": [{"content": {"parts": [{"text": '{"symbols": []}'}]}}],
+            "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 2},
+        }
+
+    aq_client = GeminiModelClient(
+        "gemini-2.5-flash",
+        api_key="AQ.testAiStudioKey123",
+        transport=fake_aq,
+    )
+    aq_client.generate(system_prompt="sys", messages=[{"role": "user", "content": "q"}], tools=[])
+    assert aq_urls[0] == (
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+    )
+
+    groq_calls: list[tuple[str, dict, dict]] = []
+
+    def fake_groq(url: str, headers: dict, payload: dict) -> dict:
+        groq_calls.append((url, headers, payload))
+        return {
+            "choices": [
+                {
+                    "message": {
+                        "content": None,
+                        "tool_calls": [
+                            {"id": "call_groq_1", "type": "function", "function": {"name": "list_entries", "arguments": "{}"}},
+                        ],
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ],
+            "usage": {"prompt_tokens": 22, "completion_tokens": 7},
+        }
+
+    groq_client = create_model_client(
+        "groq",
+        "openai/gpt-oss-20b",
+        api_key="gsk_test_groq_key",
+        transport=fake_groq,
+    )
+    groq_resp = groq_client.generate(system_prompt="sys", messages=[{"role": "user", "content": "q"}], tools=[])
+    assert groq_calls[0][0] == "https://api.groq.com/openai/v1/chat/completions"
+    assert groq_calls[0][1]["Authorization"] == "Bearer gsk_test_groq_key"
+    assert groq_resp.tool_calls[0].name == "list_entries"
+    assert groq_resp.input_tokens == 22
+    assert groq_resp.output_tokens == 7
+
+    import email.message, io, urllib.error
+    from eval.models import _retry_delay_seconds
+
+    hdrs = email.message.Message()
+    hdrs["Retry-After"] = "2.5"
+    err_with_hdr = urllib.error.HTTPError("https://api.groq.com", 429, "Too Many Requests", hdrs, io.BytesIO(b""))
+    assert _retry_delay_seconds(err_with_hdr, "", 0) == pytest.approx(2.9)
+
+    err_with_msg = urllib.error.HTTPError("https://api.groq.com", 429, "Too Many Requests", email.message.Message(), io.BytesIO(b""))
+    assert _retry_delay_seconds(err_with_msg, "Please try again in 1.3725s.", 0) == pytest.approx(1.7725)
+
+    from eval.runner import _compact_tool_result
+
+    huge = {"content": "x" * 10000, "path": "CODEMAP.md"}
+    compacted = _compact_tool_result(huge, max_chars=2000)
+    assert compacted["truncated"] is True
+    assert len(json.dumps(compacted)) <= 2000
+
+    hinted = _compact_tool_result(
+        {"query": "backend/app/agent/nodes.py", "mode": "substring", "count": 0, "matches": []},
+        tool_name="search_signatures",
+        arguments={"query": "backend/app/agent/nodes.py"},
+    )
+    assert "hint" in hinted
+
+
 def _make_git_repo_with_head(repo_dir: Path) -> str:
     subprocess.run(["git", "init"], cwd=repo_dir, check=True, capture_output=True, text=True)
     subprocess.run(["git", "config", "user.email", "eval@example.com"], cwd=repo_dir, check=True, capture_output=True, text=True)
@@ -686,6 +863,325 @@ def test_run_suite_dual_mode_end_to_end_and_governance_checks(tmp_path: Path) ->
     proc = _run_runner_cli("--repos-dir", str(repos_dir), "--eval-dir", str(eval_dir))
     assert proc.returncode == 1
     assert "freeze" in proc.stderr.lower()
+
+
+def test_atlas_search_signatures_path_multiterm_codemap_section_and_compaction(tmp_path: Path) -> None:
+    from eval.runner import _compact_tool_result
+    from eval.tools import AtlasWorkspaceTools, GrepWorkspaceTools
+
+    repo = _built_python_repo(tmp_path)
+
+    with AtlasWorkspaceTools(repo) as tools:
+        # 1. Path filter with empty query lists all symbols in that file.
+        all_util = tools.search_signatures(path="util.py")
+        assert all_util["count"] >= 2
+        assert all(m["path"] == "util.py" for m in all_util["matches"])
+
+        # 2. Multi-term query + case-insensitive matching across signatures.
+        multi = tools.search_signatures(query="helper increment", path="util.py")
+        ids = {m["id"] for m in multi["matches"]}
+        assert "symbol:util.py#helper" in ids
+        assert "symbol:util.py#Counter.increment" in ids
+
+        # 3. Passing a file path as `query` resolves symbols in that file.
+        by_path_query = tools.search_signatures(query="util.py")
+        assert by_path_query["count"] == all_util["count"]
+
+        # 4. Security confinement still blocks `.atlas/` and traversal on `path`.
+        for forbidden in (".atlas", "../outside.py"):
+            with pytest.raises((PermissionError, ValueError)):
+                tools.search_signatures(path=forbidden)
+
+        # 5. list_entries supports optional kind filter.
+        routes = tools.list_entries(kind="route")
+        assert set(routes["groups"].keys()) == {"route"}
+        assert routes["count"] == len(routes["groups"]["route"])
+
+        # 6. read_codemap supports section selection.
+        sig_sec = tools.read_codemap(section="signatures")
+        assert "## Signatures" in sig_sec["content"]
+
+        # 7. Compaction removes redundant root symbol on traversal and redundant path on entries.
+        callees_raw = tools.get_callees("symbol:app.py#run", depth=1)
+        callees_comp = _compact_tool_result(callees_raw, tool_name="get_callees")
+        assert "symbol" not in callees_comp
+        assert callees_comp["nodes"][0]["id"] == "symbol:app.py#run"
+
+        entries_comp = _compact_tool_result(tools.list_entries(), tool_name="list_entries")
+        assert "path" not in entries_comp["groups"]["cli"][0]
+
+    # 8. grep_search compaction must preserve `path` and `text` (not strip them via _slim_symbol).
+    with GrepWorkspaceTools(repo) as grep_tools:
+        raw_grep = grep_tools.grep_search(r"def helper", path="util.py")
+        comp_grep = _compact_tool_result(raw_grep, tool_name="grep_search")
+        assert len(comp_grep["matches"]) == 1
+        assert comp_grep["matches"][0]["path"] == "util.py"
+        assert "def helper" in comp_grep["matches"][0]["text"]
+
+    # 9. Multi-line read_file truncation updates `end_line` on line boundaries.
+    multiline = {
+        "path": "big.py",
+        "start_line": 1,
+        "end_line": 100,
+        "total_lines": 100,
+        "content": "\n".join(f"line_{i} = {'x' * 60}" for i in range(1, 101)),
+    }
+    trimmed = _compact_tool_result(multiline, tool_name="read_file", max_chars=1200)
+    assert trimmed["truncated"] is True
+    assert trimmed["end_line"] < 100
+    kept_lines = [ln for ln in trimmed["content"].splitlines() if ln != "... [truncated]"]
+    assert trimmed["end_line"] == len(kept_lines)
+    assert len(json.dumps(trimmed, ensure_ascii=False)) <= 1200
+
+
+def test_live_comparison_enforces_accurate_steps_dedup_and_final_synthesis(tmp_path: Path) -> None:
+    from eval.models import ModelResponse, ScriptedModelClient, ToolCall
+    from eval.runner import run_live_comparison
+
+    repo = _built_python_repo(tmp_path)
+    seen_system_prompts: list[str] = []
+    seen_tools_per_call: list[int] = []
+
+    def handler(*, system_prompt: str, messages: list[dict], tools: list[dict], call_index: int, **_) -> ModelResponse:
+        seen_system_prompts.append(system_prompt)
+        seen_tools_per_call.append(len(tools))
+        # On final synthesis step, tools=[] is passed -> emit final JSON answer.
+        if not tools:
+            # Verify deduplication occurred when identical call was repeated on step 2.
+            tool_msgs = [m for m in messages if m["role"] == "tool"]
+            assert any("cached_from_step" in m["content"] for m in tool_msgs)
+            return ModelResponse(
+                text=json.dumps(
+                    {
+                        "symbols": ["symbol:util.py#helper"],
+                        "call_chain": [],
+                        "signatures": {"symbol:util.py#helper": "def helper(value: int) -> int"},
+                        "files": ["util.py"],
+                        "explanation": "Synthesized on final step.",
+                    }
+                ),
+                input_tokens=60,
+                output_tokens=20,
+            )
+        if "search_signatures" in {t["name"] for t in tools}:
+            return ModelResponse(
+                tool_calls=[ToolCall(id=f"c-{call_index}", name="search_signatures", arguments={"path": "util.py"})],
+                input_tokens=50,
+                output_tokens=10,
+            )
+        return ModelResponse(
+            tool_calls=[ToolCall(id=f"g-{call_index}", name="grep_search", arguments={"pattern": "def helper", "path": "util.py"})],
+            input_tokens=50,
+            output_tokens=10,
+        )
+
+    client = ScriptedModelClient(handler=handler, model_id="openai/gpt-oss-20b")
+    res = run_live_comparison(
+        repo,
+        question="Find helper signature in util.py",
+        model_client=client,
+        modes=("atlas", "grep_only"),
+        max_steps=3,
+    )
+
+    assert all("at most 3 steps" in sp for sp in seen_system_prompts)
+    assert all("at most 15 steps" not in sp for sp in seen_system_prompts)
+    # Step 1 (tools>0), Step 2 (tools>0, duplicate call), Step 3 (tools==0 -> final synthesis)
+    assert seen_tools_per_call == [7, 7, 0, 3, 3, 0]
+    for mode in ("atlas", "grep_only"):
+        mode_res = res["modes"][mode]
+        assert mode_res["steps"] == 3
+        assert mode_res["error"] is None
+        assert mode_res["parsed"] is not None
+        assert mode_res["parsed"]["symbols"] == ["symbol:util.py#helper"]
+        assert "response_chars" in mode_res["tool_calls"][0]
+        assert len(mode_res["step_usage"]) == 3
+
+
+def test_token_optimizations_compaction_scope_siblings_and_wire_formatting(tmp_path: Path) -> None:
+    from eval.models import ModelResponse, OpenAIModelClient, ScriptedModelClient, ToolCall
+    from eval.runner import _compact_tool_result, _format_atlas_tool_for_llm, run_live_comparison
+    from eval.tools import AtlasWorkspaceTools
+
+    # 1. Groq/OpenAI usage details capture reasoning_tokens and cached_tokens.
+    def fake_oai(url: str, headers: dict, payload: dict) -> dict:
+        return {
+            "choices": [{"message": {"content": '{"symbols":[]}'}, "finish_reason": "stop"}],
+            "usage": {
+                "prompt_tokens": 120,
+                "completion_tokens": 45,
+                "completion_tokens_details": {"reasoning_tokens": 30},
+                "prompt_tokens_details": {"cached_tokens": 60},
+            },
+        }
+
+    oai = OpenAIModelClient("openai/gpt-oss-20b", api_key="test-key", transport=fake_oai)
+    oai_resp = oai.generate(system_prompt="s", messages=[{"role": "user", "content": "q"}], tools=[])
+    assert oai_resp.input_tokens == 120
+    assert oai_resp.output_tokens == 45
+    assert oai_resp.reasoning_tokens == 30
+    assert oai_resp.cached_tokens == 60
+
+    # 2. _compact_tool_result trims oversized `matches` cleanly without destroying structure.
+    many_matches = {
+        "query": "item",
+        "mode": "substring",
+        "count": 20,
+        "matches": [
+            {
+                "id": f"symbol:mod_{i}.py#func_{i}",
+                "line": i + 1,
+                "end_line": i + 10,
+                "signature": f"def func_{i}(alpha: str, beta: int, gamma: float = 1.0) -> dict[str, Any]",
+            }
+            for i in range(20)
+        ],
+    }
+    comp_matches = _compact_tool_result(many_matches, tool_name="search_signatures", max_chars=900)
+    assert comp_matches["truncated"] is True
+    assert isinstance(comp_matches["matches"], list)
+    assert len(comp_matches["matches"]) >= 1
+    assert "preview" not in comp_matches
+    assert len(json.dumps(comp_matches, separators=(",", ":"), ensure_ascii=False)) <= 900
+
+    # 3. Scope prioritization, | multi-term query, siblings, and ambiguous candidate signatures.
+    repo = tmp_path / "scoped_repo"
+    (repo / "backend").mkdir(parents=True)
+    (repo / "frontend").mkdir(parents=True)
+    (repo / "backend" / "service.py").write_text(
+        "def shared_fn(x: int) -> int:\n    return x\n\n"
+        "def intake_fn(a: str) -> str:\n    return a\n\n"
+        "def jurisdiction_fn(amt: float) -> dict:\n    return {'amt': amt}\n",
+        encoding="utf-8",
+    )
+    (repo / "frontend" / "client.py").write_text(
+        "def shared_fn(x: int) -> int:\n    return x + 1\n",
+        encoding="utf-8",
+    )
+    assert run_atlas("build", cwd=repo).returncode == 0
+
+    with AtlasWorkspaceTools(
+        repo, scope="backend", compact_schemas=True, include_file_siblings=True
+    ) as tools:
+        or_hits = tools.search_signatures("intake_fn|jurisdiction_fn")
+        or_ids = {m["id"] for m in or_hits["matches"]}
+        assert or_ids == {
+            "symbol:backend/service.py#intake_fn",
+            "symbol:backend/service.py#jurisdiction_fn",
+        }
+
+        narrow = tools.search_signatures(query="intake_fn", path="backend/service.py")
+        assert len(narrow["matches"]) == 1
+        assert len(narrow.get("other_in_file", [])) == 2
+
+        ambig = tools.resolve_symbol("shared_fn")
+        assert ambig["found"] is False
+        assert ambig["reason"] == "ambiguous"
+        assert ambig["candidates"][0]["id"] == "symbol:backend/service.py#shared_fn"
+        assert "def shared_fn" in ambig["candidates"][0]["signature"]
+
+        comp_narrow = _compact_tool_result(narrow, tool_name="search_signatures", max_chars=2600)
+        wire = _format_atlas_tool_for_llm(comp_narrow, tool_name="search_signatures", max_chars=2600)
+        assert "symbol:backend/service.py#intake_fn" in wire
+        assert "other_in_file:" in wire
+        assert "symbol:backend/service.py#jurisdiction_fn" in wire
+
+    # 4. File-coverage & read-range caching + pre-tool narration stripping in live Atlas loop.
+    seen_tool_contents: list[str] = []
+    seen_assistant_contents: list[str] = []
+    step_idx = 0
+
+    def cache_handler(*, messages: list[dict], tools: list[dict], **_) -> ModelResponse:
+        nonlocal step_idx
+        step_idx += 1
+        for m in messages:
+            if m["role"] == "tool":
+                seen_tool_contents.append(str(m["content"]))
+            elif m["role"] == "assistant":
+                seen_assistant_contents.append(str(m.get("content", "")))
+        if step_idx == 1:
+            return ModelResponse(
+                text="Verbose thinking that should not accumulate.",
+                tool_calls=[ToolCall(id="t1", name="search_signatures", arguments={"path": "backend/service.py"})],
+                input_tokens=40,
+                output_tokens=10,
+            )
+        if step_idx == 2:
+            return ModelResponse(
+                text="More narration.",
+                tool_calls=[
+                    ToolCall(
+                        id="t2",
+                        name="search_signatures",
+                        arguments={"query": "intake_fn", "path": "backend/service.py"},
+                    )
+                ],
+                input_tokens=50,
+                output_tokens=10,
+            )
+        return ModelResponse(
+            text=json.dumps({
+                "symbols": ["symbol:backend/service.py#intake_fn"],
+                "call_chain": [],
+                "signatures": {"symbol:backend/service.py#intake_fn": "def intake_fn(a: str) -> str"},
+                "files": ["backend/service.py"],
+                "explanation": "Found via covered file cache.",
+            }),
+            input_tokens=60,
+            output_tokens=15,
+        )
+
+    res = run_live_comparison(
+        repo,
+        question="Find intake_fn in backend/service.py",
+        model_client=ScriptedModelClient(handler=cache_handler, model_id="openai/gpt-oss-20b"),
+        modes=("atlas",),
+        max_steps=4,
+        scope="backend",
+    )
+    assert res["modes"]["atlas"]["steps"] == 3
+    assert any("cached_from_step" in c for c in seen_tool_contents)
+    assert all(c == "" for c in seen_assistant_contents)
+
+    # 5. Groq/OpenAI flattens tool history when tools=[] and retries on tool_use_failed.
+    from eval.models import GroqModelClient
+
+    wire_payloads: list[dict] = []
+
+    def flaky_groq(url: str, headers: dict, payload: dict) -> dict:
+        wire_payloads.append(payload)
+        if len(wire_payloads) == 1:
+            raise RuntimeError(
+                'HTTP 400 from https://api.groq.com/openai/v1/chat/completions: '
+                '{"error":{"message":"Tool choice is none, but model called a tool","code":"tool_use_failed"}}'
+            )
+        return {
+            "choices": [{"message": {"content": '{"symbols":[]}'}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 90, "completion_tokens": 12},
+        }
+
+    g_client = GroqModelClient("openai/gpt-oss-20b", api_key="test-key", transport=flaky_groq)
+    g_resp = g_client.generate(
+        system_prompt="sys",
+        messages=[
+            {"role": "user", "content": "q"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": "c1", "name": "grep_search", "arguments": {"pattern": "foo"}}],
+            },
+            {"role": "tool", "tool_call_id": "c1", "name": "grep_search", "content": '{"matches":[]}'},
+            {"role": "user", "content": "Final step: answer now."},
+        ],
+        tools=[],
+    )
+    assert g_resp.text == '{"symbols":[]}'
+    assert len(wire_payloads) == 2
+    assert all(m.get("role") != "tool" and "tool_calls" not in m for m in wire_payloads[0]["messages"])
+    assert any("[Tool grep_search(" in str(m.get("content")) for m in wire_payloads[0]["messages"])
+
+
+
 
 
 

@@ -154,24 +154,32 @@ class AtlasWorkspaceTools(_BaseWorkspaceTools):
     _tool_schemas: tuple[dict[str, Any], ...] = (
         {
             "name": "read_codemap",
-            "description": "Read CODEMAP.md (optional 1-indexed line range).",
+            "description": "Read CODEMAP.md by section or line slice.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "start_line": {"type": "integer", "minimum": 1, "default": 1},
-                    "end_line": {"type": "integer", "minimum": 1},
+                    "section": {"type": "string", "description": "Topology|Entries|Call chains|Signatures|Data flow|Opaque files"},
+                    "start_line": {"type": "integer"},
+                    "end_line": {"type": "integer"},
                 },
                 "required": [],
             },
         },
         {
             "name": "list_entries",
-            "description": "List every documented Entry grouped by kind with its target symbol.",
-            "inputSchema": {"type": "object", "properties": {}, "required": []},
+            "description": "List Entry points (optional kind, path).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string", "enum": ["cli", "route", "export"]},
+                    "path": {"type": "string"},
+                },
+                "required": [],
+            },
         },
         {
             "name": "resolve_symbol",
-            "description": "Resolve an exact symbol id, qualified name, or bare name.",
+            "description": "Resolve symbol id, qualified name, or bare name.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"query": {"type": "string"}},
@@ -180,60 +188,166 @@ class AtlasWorkspaceTools(_BaseWorkspaceTools):
         },
         {
             "name": "get_callers",
-            "description": "List callers of a symbol breadth-first up to depth 1-3.",
+            "description": "Callers of symbol (depth 1-3).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "symbol": {"type": "string"},
-                    "depth": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1},
+                    "depth": {"type": "integer"},
                 },
                 "required": ["symbol"],
             },
         },
         {
             "name": "get_callees",
-            "description": "List callees of a symbol breadth-first up to depth 1-3.",
+            "description": "Callees of symbol (depth 1-3).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "symbol": {"type": "string"},
-                    "depth": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1},
+                    "depth": {"type": "integer"},
                 },
                 "required": ["symbol"],
             },
         },
         {
             "name": "search_signatures",
-            "description": "Search rendered signatures by substring or prefix.",
+            "description": "Search signatures by query/keywords and/or repo-relative path.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string"},
-                    "mode": {"type": "string", "enum": ["substring", "prefix"], "default": "substring"},
+                    "path": {"type": "string"},
+                    "mode": {"type": "string", "enum": ["substring", "prefix"]},
                 },
-                "required": ["query"],
+                "required": [],
             },
         },
         {
             "name": "read_file",
-            "description": "Read a line slice from a repository file (`.atlas/` is forbidden).",
+            "description": "Read 1-indexed file slice (.atlas/ forbidden).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "path": {"type": "string"},
-                    "start_line": {"type": "integer", "minimum": 1, "default": 1},
-                    "end_line": {"type": "integer", "minimum": 1, "default": 200},
+                    "start_line": {"type": "integer"},
+                    "end_line": {"type": "integer"},
                 },
                 "required": ["path"],
             },
         },
     )
 
-    def __init__(self, repo_root: Path | str) -> None:
+    _compact_tool_schemas: tuple[dict[str, Any], ...] = (
+        {
+            "name": "read_codemap",
+            "description": "Read CODEMAP.md section/lines.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "section": {"type": "string"},
+                    "start_line": {"type": "integer"},
+                    "end_line": {"type": "integer"},
+                },
+            },
+        },
+        {
+            "name": "list_entries",
+            "description": "List entries (cli/route/export).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string", "enum": ["cli", "route", "export"]},
+                    "path": {"type": "string"},
+                },
+            },
+        },
+        {
+            "name": "resolve_symbol",
+            "description": "Resolve symbol id/name.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"],
+            },
+        },
+        {
+            "name": "get_callers",
+            "description": "Symbol callers (depth 1-3).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"symbol": {"type": "string"}, "depth": {"type": "integer"}},
+                "required": ["symbol"],
+            },
+        },
+        {
+            "name": "get_callees",
+            "description": "Symbol callees (depth 1-3).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"symbol": {"type": "string"}, "depth": {"type": "integer"}},
+                "required": ["symbol"],
+            },
+        },
+        {
+            "name": "search_signatures",
+            "description": "Find signatures by query (space/| terms) or path (no query=all).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "path": {"type": "string"},
+                    "mode": {"type": "string", "enum": ["substring", "prefix"]},
+                },
+            },
+        },
+        {
+            "name": "read_file",
+            "description": "Read file lines (narrow range; no .atlas/).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "start_line": {"type": "integer"},
+                    "end_line": {"type": "integer"},
+                },
+                "required": ["path"],
+            },
+        },
+    )
+
+    def __init__(
+        self,
+        repo_root: Path | str,
+        *,
+        scope: str | None = None,
+        compact_schemas: bool = False,
+        include_file_siblings: bool = False,
+    ) -> None:
         self.repo_root = Path(repo_root).resolve()
         self._proc: subprocess.Popen[bytes] | None = None
         self._stderr_file: IO[bytes] | None = None
         self._next_id = 1
+        self._all_symbols_cache: list[dict[str, Any]] | None = None
+        self._symbols_by_id_cache: dict[str, dict[str, Any]] | None = None
+        self._compact_schemas = compact_schemas
+        self._include_file_siblings = include_file_siblings
+        self._scope: str | None = None
+        if scope and scope.strip():
+            try:
+                _, rel_scope = _validate_relative_path(
+                    self.repo_root, scope.strip(), forbidden_roots=(".atlas",), allow_root=True
+                )
+                if rel_scope != ".":
+                    self._scope = rel_scope
+            except ToolSecurityError:
+                self._scope = None
+
+    def tool_definitions(self) -> list[dict[str, Any]]:
+        """Return JSON-schema tool definitions allowed in this mode."""
+
+        schemas = self._compact_tool_schemas if self._compact_schemas else self._tool_schemas
+        return [dict(item) for item in schemas]
 
     def __enter__(self) -> AtlasWorkspaceTools:
         self.start()
@@ -277,6 +391,8 @@ class AtlasWorkspaceTools(_BaseWorkspaceTools):
 
         proc = self._proc
         self._proc = None
+        self._all_symbols_cache = None
+        self._symbols_by_id_cache = None
         stderr_file = self._stderr_file
         self._stderr_file = None
         if proc is not None:
@@ -356,15 +472,219 @@ class AtlasWorkspaceTools(_BaseWorkspaceTools):
             return json.loads(content[0]["text"])
         return result
 
-    def list_entries(self) -> dict[str, Any]:
-        """Forward `list_entries` to `atlas serve`."""
+    def _all_symbols(self) -> list[dict[str, Any]]:
+        if self._all_symbols_cache is None:
+            res = self._call_mcp_tool("search_signatures", {"query": "", "mode": "substring"})
+            matches = res.get("matches")
+            self._all_symbols_cache = list(matches) if isinstance(matches, list) else []
+            self._symbols_by_id_cache = {
+                str(s["id"]): s for s in self._all_symbols_cache if isinstance(s, dict) and "id" in s
+            }
+        return self._all_symbols_cache
 
-        return self._call_mcp_tool("list_entries", {})
+    def _symbols_by_id(self) -> dict[str, dict[str, Any]]:
+        if self._symbols_by_id_cache is None:
+            self._all_symbols()
+        assert self._symbols_by_id_cache is not None
+        return self._symbols_by_id_cache
+
+    def _in_scope(self, path_value: Any) -> bool:
+        if not self._scope or not isinstance(path_value, str):
+            return False
+        return path_value == self._scope or path_value.startswith(self._scope + "/")
+
+    def _prioritize_scope(self, symbols: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not self._scope or len(symbols) <= 1:
+            return symbols
+        in_scope = [s for s in symbols if self._in_scope(s.get("path"))]
+        if not in_scope or len(in_scope) == len(symbols):
+            return symbols
+        out_scope = [s for s in symbols if not self._in_scope(s.get("path"))]
+        return in_scope + out_scope
+
+    @staticmethod
+    def _filter_symbols_by_path(symbols: list[dict[str, Any]], rel_posix: str) -> list[dict[str, Any]]:
+        if rel_posix == ".":
+            return list(symbols)
+        prefix = rel_posix.rstrip("/") + "/"
+        return [
+            sym
+            for sym in symbols
+            if sym.get("path") == rel_posix or str(sym.get("path", "")).startswith(prefix)
+        ]
+
+    @staticmethod
+    def _match_symbols(symbols: list[dict[str, Any]], query: str, mode: str) -> list[dict[str, Any]]:
+        cleaned = query.strip()
+        if not cleaned or cleaned == "*":
+            return list(symbols)
+        if mode == "prefix":
+            exact = [s for s in symbols if str(s.get("signature", "")).startswith(query)]
+            if exact:
+                return exact
+            q_low = cleaned.lower()
+            return [s for s in symbols if str(s.get("signature", "")).lower().startswith(q_low)]
+
+        if "|" in cleaned:
+            or_terms = [t.strip() for t in cleaned.split("|") if t.strip()]
+            if or_terms:
+                matched_map: dict[str, tuple[int, dict[str, Any]]] = {}
+                for term in or_terms:
+                    for sym in AtlasWorkspaceTools._match_symbols(symbols, term, mode):
+                        sid = str(sym.get("id", ""))
+                        if sid in matched_map:
+                            hits, obj = matched_map[sid]
+                            matched_map[sid] = (hits + 1, obj)
+                        else:
+                            matched_map[sid] = (1, sym)
+                ranked = sorted(
+                    matched_map.values(),
+                    key=lambda item: (
+                        -item[0],
+                        str(item[1].get("path", "")),
+                        int(item[1].get("line", 0)),
+                        str(item[1].get("id", "")),
+                    ),
+                )
+                return [item[1] for item in ranked]
+
+        exact = [s for s in symbols if query in str(s.get("signature", ""))]
+        if exact:
+            return exact
+
+        q_low = cleaned.lower()
+        ci_exact = [
+            s
+            for s in symbols
+            if q_low in str(s.get("signature", "")).lower()
+            or q_low in str(s.get("qualified_name", "")).lower()
+        ]
+        if ci_exact:
+            return ci_exact
+
+        tokens = [tok.lower() for tok in re.split(r"[\s|,;]+", cleaned) if tok]
+        if len(tokens) <= 1:
+            return []
+
+        and_matches = [
+            s
+            for s in symbols
+            if all(
+                tok in f"{s.get('signature', '')} {s.get('qualified_name', '')}".lower()
+                for tok in tokens
+            )
+        ]
+        if and_matches:
+            return and_matches
+
+        scored: list[tuple[int, str, int, str, dict[str, Any]]] = []
+        for s in symbols:
+            hay = f"{s.get('signature', '')} {s.get('qualified_name', '')}".lower()
+            hits = sum(1 for tok in tokens if tok in hay)
+            if hits > 0:
+                scored.append(
+                    (-hits, str(s.get("path", "")), int(s.get("line", 0)), str(s.get("id", "")), s)
+                )
+        scored.sort(key=lambda item: item[:4])
+        return [item[4] for item in scored]
+
+    def list_entries(
+        self, kind: str | None = None, path: str | None = None
+    ) -> dict[str, Any]:
+        """Forward `list_entries` to `atlas serve`, optionally filtered by kind, path, or scope."""
+
+        result = self._call_mcp_tool("list_entries", {})
+        explicit_path = path is not None and bool(path.strip())
+        if kind is None and not explicit_path and not self._scope:
+            return result
+        groups = result.get("groups") if isinstance(result.get("groups"), dict) else {}
+        if kind is not None and kind not in groups:
+            raise ValueError(f"Unknown entry kind {kind!r}; expected one of {sorted(groups)}")
+
+        rel_posix: str | None = None
+        if explicit_path:
+            assert path is not None
+            _, rel_posix = _validate_relative_path(
+                self.repo_root, path, forbidden_roots=(".atlas",), allow_root=True
+            )
+            if rel_posix == ".":
+                rel_posix = None
+        elif self._scope:
+            rel_posix = self._scope
+
+        selected_kinds = (kind,) if kind is not None else tuple(groups.keys())
+        filtered_groups: dict[str, list[dict[str, Any]]] = {}
+        total = 0
+        total_unscoped = sum(len(groups.get(k, [])) for k in selected_kinds)
+        for k in selected_kinds:
+            items = groups.get(k, [])
+            if rel_posix is not None:
+                prefix = rel_posix.rstrip("/") + "/"
+                items = [
+                    item
+                    for item in items
+                    if item.get("path") == rel_posix
+                    or str(item.get("path", "")).startswith(prefix)
+                ]
+            filtered_groups[k] = items
+            total += len(items)
+
+        # If implicit scope matched 0 entries (e.g. asking for frontend exports when scoped to backend),
+        # fall back to unfiltered entries for the requested kind(s) instead of returning empty.
+        if not explicit_path and self._scope and total == 0 and total_unscoped > 0:
+            filtered_groups = {k: list(groups.get(k, [])) for k in selected_kinds}
+            total = total_unscoped
+            rel_posix = None
+
+        payload: dict[str, Any] = {"count": total, "groups": filtered_groups}
+        if kind is not None:
+            payload["kind"] = kind
+        if rel_posix is not None:
+            if explicit_path:
+                payload["path"] = rel_posix
+            elif total < total_unscoped:
+                payload["scoped_to"] = rel_posix
+                payload["out_of_scope_omitted"] = total_unscoped - total
+        return payload
 
     def resolve_symbol(self, query: str) -> dict[str, Any]:
-        """Forward `resolve_symbol` to `atlas serve`."""
+        """Forward `resolve_symbol` to `atlas serve`, enriching ambiguous candidates or file paths."""
 
-        return self._call_mcp_tool("resolve_symbol", {"query": query})
+        result = self._call_mcp_tool("resolve_symbol", {"query": query})
+        if not result.get("found"):
+            if result.get("reason") == "ambiguous" and isinstance(result.get("candidates"), list):
+                by_id = self._symbols_by_id()
+                enriched: list[dict[str, Any]] = []
+                for cand in result["candidates"]:
+                    if not isinstance(cand, dict):
+                        continue
+                    cid = cand.get("id")
+                    full = by_id.get(cid) if isinstance(cid, str) else None
+                    if full is not None:
+                        item = dict(cand)
+                        item["signature"] = full.get("signature", "")
+                        if "end_line" in full:
+                            item["end_line"] = full["end_line"]
+                        enriched.append(item)
+                    else:
+                        enriched.append(cand)
+                result = dict(result, candidates=self._prioritize_scope(enriched))
+                return result
+            if isinstance(query, str) and ("/" in query or query.endswith((".py", ".ts", ".tsx", ".js", ".jsx"))):
+                try:
+                    _, rel_posix = _validate_relative_path(self.repo_root, query, forbidden_roots=(".atlas",), allow_root=True)
+                except ToolSecurityError:
+                    return result
+                path_syms = self._filter_symbols_by_path(self._all_symbols(), rel_posix)
+                if path_syms:
+                    return {
+                        "found": False,
+                        "query": query,
+                        "reason": "file_path_not_symbol",
+                        "path": rel_posix,
+                        "file_symbols": path_syms,
+                    }
+        return result
 
     def get_callers(self, symbol: str, depth: int = 1) -> dict[str, Any]:
         """Forward `get_callers` to `atlas serve`."""
@@ -376,16 +696,135 @@ class AtlasWorkspaceTools(_BaseWorkspaceTools):
 
         return self._call_mcp_tool("get_callees", {"symbol": symbol, "depth": depth})
 
-    def search_signatures(self, query: str, mode: str = "substring") -> dict[str, Any]:
-        """Forward `search_signatures` to `atlas serve`."""
+    def search_signatures(
+        self,
+        query: str = "",
+        mode: str = "substring",
+        path: str | None = None,
+    ) -> dict[str, Any]:
+        """Search Code Graph signatures with optional path filter and multi-term fallback."""
 
-        return self._call_mcp_tool("search_signatures", {"query": query, "mode": mode})
+        if not isinstance(query, str):
+            raise ValueError("query must be a string.")
+        if mode not in ("substring", "prefix"):
+            raise ValueError("mode must be substring or prefix.")
 
-    def read_codemap(self, start_line: int = 1, end_line: int | None = None) -> dict[str, Any]:
-        """Read `CODEMAP.md` from `repo_root`."""
+        if path is not None and path.strip():
+            _, rel_posix = _validate_relative_path(
+                self.repo_root, path, forbidden_roots=(".atlas",), allow_root=True
+            )
+            scoped = self._filter_symbols_by_path(self._all_symbols(), rel_posix)
+            matches = self._match_symbols(scoped, query, mode)
+            payload: dict[str, Any] = {
+                "query": query,
+                "mode": mode,
+                "path": rel_posix,
+                "count": len(matches),
+                "matches": matches,
+            }
+            if not matches and 0 < len(scoped) <= 20:
+                payload["count"] = len(scoped)
+                payload["matches"] = scoped
+                payload["note"] = f"No query match; returning all {len(scoped)} symbols in {rel_posix}."
+            elif (
+                self._include_file_siblings
+                and query.strip()
+                and 0 < len(matches) < len(scoped) <= 20
+                and all(s.get("path") == rel_posix for s in scoped)
+            ):
+                matched_ids = {s.get("id") for s in matches}
+                payload["other_in_file"] = [
+                    s for s in scoped if s.get("id") not in matched_ids
+                ]
+            return payload
+
+        if not query.strip():
+            raise ValueError("Provide a non-empty `query` or a `path` filter.")
+
+        if "|" not in query:
+            direct = self._call_mcp_tool("search_signatures", {"query": query, "mode": mode})
+            if direct.get("count", 0) > 0 or mode != "substring":
+                if self._scope and isinstance(direct.get("matches"), list):
+                    direct = dict(direct, matches=self._prioritize_scope(direct["matches"]))
+                return direct
+
+        all_syms = self._all_symbols()
+        stripped = query.strip().replace("\\", "/")
+        if "/" in stripped or stripped.endswith((".py", ".ts", ".tsx", ".js", ".jsx")):
+            try:
+                _, rel_posix = _validate_relative_path(
+                    self.repo_root, stripped, forbidden_roots=(".atlas",), allow_root=True
+                )
+            except ToolSecurityError:
+                rel_posix = ""
+            if rel_posix and rel_posix != ".":
+                path_matches = self._filter_symbols_by_path(all_syms, rel_posix)
+                if path_matches:
+                    return {
+                        "query": query,
+                        "mode": mode,
+                        "path": rel_posix,
+                        "count": len(path_matches),
+                        "matches": path_matches,
+                    }
+
+        smart_matches = self._prioritize_scope(self._match_symbols(all_syms, query, mode))
+        return {
+            "query": query,
+            "mode": mode,
+            "count": len(smart_matches),
+            "matches": smart_matches,
+        }
+
+    def read_codemap(
+        self,
+        start_line: int = 1,
+        end_line: int | None = None,
+        section: str | None = None,
+    ) -> dict[str, Any]:
+        """Read `CODEMAP.md` (or a named `## Section`) from `repo_root`."""
 
         target, rel_posix = _validate_relative_path(self.repo_root, "CODEMAP.md", forbidden_roots=(".atlas",))
-        return _read_lines_slice(target, rel_posix, start_line=start_line, end_line=end_line)
+        if not target.exists():
+            raise FileNotFoundError(f"File not found: {rel_posix}")
+        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+        total_lines = len(lines)
+
+        headings: list[tuple[str, int]] = [
+            (line[3:].strip(), idx)
+            for idx, line in enumerate(lines, start=1)
+            if line.startswith("## ")
+        ]
+        section_ranges: dict[str, str] = {}
+        for i, (heading, h_start) in enumerate(headings):
+            h_end = headings[i + 1][1] - 1 if i + 1 < len(headings) else total_lines
+            section_ranges[heading] = f"{h_start}-{h_end}"
+
+        eff_start = start_line
+        eff_end = end_line
+        if section and section.strip():
+            needle = section.strip().lower()
+            matched_idx = next(
+                (i for i, (h, _) in enumerate(headings) if needle in h.lower()),
+                None,
+            )
+            if matched_idx is None:
+                raise ValueError(
+                    f"Section {section!r} not found in CODEMAP.md; available: {[h for h, _ in headings]}"
+                )
+            sec_start = headings[matched_idx][1]
+            sec_end = (
+                headings[matched_idx + 1][1] - 1
+                if matched_idx + 1 < len(headings)
+                else total_lines
+            )
+            eff_start = max(start_line, sec_start)
+            eff_end = min(end_line, sec_end) if end_line is not None else sec_end
+
+        result = _read_lines_slice(target, rel_posix, start_line=eff_start, end_line=eff_end)
+        if total_lines > 120 and section_ranges and not (section and section.strip()):
+            result["sections"] = section_ranges
+        return result
 
     def read_file(self, path: str, start_line: int = 1, end_line: int = 200) -> dict[str, Any]:
         """Read a line slice from a repository file while blocking `.atlas/` and escapes."""
@@ -441,8 +880,16 @@ class GrepWorkspaceTools(_BaseWorkspaceTools):
         },
     )
 
-    def __init__(self, repo_root: Path | str) -> None:
+    def __init__(
+        self,
+        repo_root: Path | str,
+        *,
+        extra_ignored_dirs: tuple[str, ...] = (),
+        max_file_bytes: int | None = None,
+    ) -> None:
         self.repo_root = Path(repo_root).resolve()
+        self._ignored_dirs = frozenset((*self._FORBIDDEN_ROOTS, *extra_ignored_dirs))
+        self._max_file_bytes = max_file_bytes
 
     def __enter__(self) -> GrepWorkspaceTools:
         return self
@@ -476,6 +923,8 @@ class GrepWorkspaceTools(_BaseWorkspaceTools):
                     continue
                 rel_parts = candidate_dir.relative_to(root_resolved).parts
                 if rel_parts and rel_parts[0] in self._FORBIDDEN_ROOTS:
+                    continue
+                if dname in self._ignored_dirs:
                     continue
                 kept_dirs.append(dname)
             dirnames[:] = kept_dirs
@@ -545,6 +994,11 @@ class GrepWorkspaceTools(_BaseWorkspaceTools):
         truncated = False
         for file_path, rel_posix in self._iter_allowed_files(search_root):
             try:
+                if (
+                    self._max_file_bytes is not None
+                    and file_path.stat().st_size > self._max_file_bytes
+                ):
+                    continue
                 raw = file_path.read_bytes()
             except OSError:
                 continue

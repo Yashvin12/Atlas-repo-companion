@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import re
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Sequence
@@ -13,6 +16,12 @@ from typing import Any, Protocol, runtime_checkable
 JsonTransport = Callable[[str, dict[str, str], dict[str, Any]], dict[str, Any]]
 
 
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+DEFAULT_GROQ_MODEL = "meta-llama/llama-4-scout-17b-16e-instruct"
+GOOGLE_AI_STUDIO_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+GROQ_BASE_URL = "https://api.groq.com/openai/v1/chat/completions"
+
+
 @dataclass(frozen=True, slots=True)
 class ToolCall:
     """Normalized tool invocation emitted by a model."""
@@ -20,6 +29,7 @@ class ToolCall:
     id: str
     name: str
     arguments: dict[str, Any] = field(default_factory=dict)
+    thought_signature: str | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,6 +42,8 @@ class ModelResponse:
     output_tokens: int = 0
     stop_reason: str = ""
     raw: dict[str, Any] | None = None
+    reasoning_tokens: int = 0
+    cached_tokens: int = 0
 
 
 @runtime_checkable
@@ -52,34 +64,86 @@ class ModelClient(Protocol):
         """Execute one model generation step."""
 
 
+_RETRY_IN_RE = re.compile(r"try again in\s+([0-9]+(?:\.[0-9]+)?)\s*(ms|s)\b", re.IGNORECASE)
+
+
+def _retry_delay_seconds(exc: urllib.error.HTTPError, detail: str, attempt: int) -> float:
+    retry_after = exc.headers.get("Retry-After") if exc.headers else None
+    if retry_after:
+        try:
+            return min(max(float(retry_after) + 0.4, 0.5), 25.0)
+        except ValueError:
+            pass
+    match = _RETRY_IN_RE.search(detail)
+    if match:
+        val = float(match.group(1))
+        if match.group(2).lower() == "ms":
+            val /= 1000.0
+        return min(max(val + 0.4, 0.5), 25.0)
+    return min(2.0 * (attempt + 1), 15.0)
+
+
 def _post_json(
     url: str,
     headers: dict[str, str],
     payload: dict[str, Any],
     *,
     timeout: float = 120.0,
+    max_retries: int = 3,
 ) -> dict[str, Any]:
-    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    raw = ""
+    for attempt in range(max_retries + 1):
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8")
+            break
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace") if exc.fp else str(exc)
+            if exc.code in (429, 503) and attempt < max_retries:
+                time.sleep(_retry_delay_seconds(exc, detail, attempt))
+                continue
+            raise RuntimeError(f"HTTP {exc.code} from {url}: {detail}") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(f"Network error calling {url}: {exc.reason}") from exc
+        except UnicodeEncodeError as exc:
+            raise ValueError(
+                "Request headers or URL contain unsupported non-ASCII characters; "
+                "check your API key and model ID."
+            ) from exc
+        except (TimeoutError, OSError, http.client.HTTPException) as exc:
+            raise RuntimeError(f"Connection error calling {url}: {exc}") from exc
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8")
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace") if exc.fp else str(exc)
-        raise RuntimeError(f"HTTP {exc.code} from {url}: {detail}") from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"Network error calling {url}: {exc.reason}") from exc
-    parsed = json.loads(raw)
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"Invalid JSON from {url}: {exc}") from exc
     if not isinstance(parsed, dict):
         raise RuntimeError(f"Expected JSON object from {url}")
     return parsed
 
 
-def _resolve_api_key(explicit: str | None, env_var: str, provider: str) -> str:
-    value = explicit if explicit is not None else os.environ.get(env_var, "")
+def _resolve_api_key(
+    explicit: str | None, env_var: str | Sequence[str], provider: str
+) -> str:
+    env_vars = (env_var,) if isinstance(env_var, str) else tuple(env_var)
+    if explicit is not None:
+        value = explicit
+    else:
+        value = next(
+            (os.environ.get(name, "") for name in env_vars if os.environ.get(name, "").strip()),
+            "",
+        )
     if not value.strip():
-        raise ValueError(f"Missing API key for {provider}: set `{env_var}` or pass `api_key`.")
-    return value.strip()
+        joined = "` or `".join(env_vars)
+        raise ValueError(f"Missing API key for {provider}: set `{joined}` or pass `api_key`.")
+    cleaned = value.strip()
+    if not cleaned.isascii() or any(ch.isspace() for ch in cleaned):
+        raise ValueError(
+            f"Invalid API key for {provider}: key must be plain ASCII without spaces, "
+            "newlines, or special punctuation (like '—')."
+        )
+    return cleaned
 
 
 class _HttpModelClient:
@@ -90,7 +154,7 @@ class _HttpModelClient:
         model_id: str,
         *,
         api_key: str | None,
-        env_var: str,
+        env_var: str | Sequence[str],
         provider_name: str,
         base_url: str,
         timeout: float = 120.0,
@@ -100,16 +164,20 @@ class _HttpModelClient:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self._transport = transport
+        env_vars = (env_var,) if isinstance(env_var, str) else tuple(env_var)
         # Allow injected transport in offline tests without requiring env keys.
-        self._api_key = (
-            api_key
-            if (api_key is not None or transport is None)
-            else os.environ.get(env_var, "test-key")
-        )
         if transport is None:
-            self._api_key = _resolve_api_key(api_key, env_var, provider_name)
-        elif not self._api_key:
-            self._api_key = "test-key"
+            self._api_key = _resolve_api_key(api_key, env_vars, provider_name)
+        else:
+            fallback = next(
+                (os.environ.get(name, "") for name in env_vars if os.environ.get(name, "").strip()),
+                "test-key",
+            )
+            self._api_key = api_key.strip() if api_key is not None and api_key.strip() else fallback
+        if not model_id.isascii() or any(ch.isspace() for ch in model_id):
+            raise ValueError(
+                f"Invalid model_id {model_id!r}: must be plain ASCII without whitespace."
+            )
 
     def _send(self, url: str, headers: dict[str, str], payload: dict[str, Any]) -> dict[str, Any]:
         if self._transport is not None:
@@ -264,7 +332,7 @@ class AnthropicModelClient(_HttpModelClient):
 
 
 class OpenAIModelClient(_HttpModelClient):
-    """Stdlib HTTP client for OpenAI Chat Completions API."""
+    """Stdlib HTTP client for OpenAI Chat Completions API (and compatible endpoints)."""
 
     provider_name = "openai"
 
@@ -274,50 +342,107 @@ class OpenAIModelClient(_HttpModelClient):
         *,
         api_key: str | None = None,
         base_url: str = "https://api.openai.com/v1/chat/completions",
+        env_var: str = "OPENAI_API_KEY",
+        provider_name: str | None = None,
         timeout: float = 120.0,
         transport: JsonTransport | None = None,
     ) -> None:
         super().__init__(
             model_id,
             api_key=api_key,
-            env_var="OPENAI_API_KEY",
-            provider_name="openai",
+            env_var=env_var,
+            provider_name=provider_name or self.provider_name,
             base_url=base_url,
             timeout=timeout,
             transport=transport,
         )
 
     @staticmethod
-    def _format_messages(system_prompt: str, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _format_messages(
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        *,
+        flatten_tools: bool = False,
+    ) -> list[dict[str, Any]]:
         formatted: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+        if not flatten_tools:
+            for msg in messages:
+                role = msg["role"]
+                if role == "user":
+                    formatted.append({"role": "user", "content": str(msg.get("content", ""))})
+                elif role == "assistant":
+                    entry: dict[str, Any] = {"role": "assistant", "content": msg.get("content") or ""}
+                    tcs = msg.get("tool_calls") or []
+                    if tcs:
+                        entry["tool_calls"] = [
+                            {
+                                "id": tc["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": tc["name"],
+                                    "arguments": json.dumps(
+                                        tc.get("arguments") or {},
+                                        separators=(",", ":"),
+                                        ensure_ascii=False,
+                                    ),
+                                },
+                            }
+                            for tc in tcs
+                        ]
+                    formatted.append(entry)
+                elif role == "tool":
+                    formatted.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": msg["tool_call_id"],
+                            "content": str(msg.get("content", "")),
+                        }
+                    )
+            return formatted
+
+        # When tools are disabled (`tools=[]`), flatten prior tool_calls/tool messages into
+        # plain-text user evidence so OpenAI-compatible/Groq endpoints (e.g. gpt-oss-20b)
+        # do not imitate tool_calls and trigger HTTP 400 `tool_use_failed`.
+        call_meta: dict[str, tuple[str, str]] = {}
+        evidence_parts: list[str] = []
+
+        def _append_user(text: str) -> None:
+            if not text:
+                return
+            if formatted and formatted[-1]["role"] == "user":
+                formatted[-1]["content"] = f"{formatted[-1]['content']}\n\n{text}"
+            else:
+                formatted.append({"role": "user", "content": text})
+
+        def _flush_evidence() -> None:
+            if evidence_parts:
+                _append_user("\n\n".join(evidence_parts))
+                evidence_parts.clear()
+
         for msg in messages:
             role = msg["role"]
-            if role == "user":
-                formatted.append({"role": "user", "content": str(msg.get("content", ""))})
-            elif role == "assistant":
-                entry: dict[str, Any] = {"role": "assistant", "content": msg.get("content") or ""}
-                tcs = msg.get("tool_calls") or []
-                if tcs:
-                    entry["tool_calls"] = [
-                        {
-                            "id": tc["id"],
-                            "type": "function",
-                            "function": {
-                                "name": tc["name"],
-                                "arguments": json.dumps(tc.get("arguments") or {}),
-                            },
-                        }
-                        for tc in tcs
-                    ]
-                formatted.append(entry)
+            if role == "assistant":
+                for tc in msg.get("tool_calls") or ():
+                    args_str = json.dumps(
+                        tc.get("arguments") or {},
+                        separators=(",", ":"),
+                        ensure_ascii=False,
+                    )
+                    call_meta[str(tc.get("id", ""))] = (str(tc.get("name", "tool")), args_str)
+                text = str(msg.get("content") or "").strip()
+                if text:
+                    _flush_evidence()
+                    formatted.append({"role": "assistant", "content": text})
             elif role == "tool":
-                formatted.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": msg["tool_call_id"],
-                        "content": str(msg.get("content", "")),
-                    }
+                tc_id = str(msg.get("tool_call_id", ""))
+                name, args_str = call_meta.get(tc_id, (str(msg.get("name", "tool")), "{}"))
+                evidence_parts.append(
+                    f"[Tool {name}({args_str})]\n{msg.get('content', '')}"
                 )
+            elif role == "user":
+                _flush_evidence()
+                _append_user(str(msg.get("content", "")))
+        _flush_evidence()
         return formatted
 
     def generate(
@@ -329,9 +454,13 @@ class OpenAIModelClient(_HttpModelClient):
         temperature: float = 0.0,
         max_tokens: int = 4096,
     ) -> ModelResponse:
+        has_tool_history = any(
+            m.get("role") == "tool" or bool(m.get("tool_calls")) for m in messages
+        )
+        flatten = bool(not tools and has_tool_history)
         payload: dict[str, Any] = {
             "model": self.model_id,
-            "messages": self._format_messages(system_prompt, messages),
+            "messages": self._format_messages(system_prompt, messages, flatten_tools=flatten),
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
@@ -350,8 +479,41 @@ class OpenAIModelClient(_HttpModelClient):
         headers = {
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
+            "User-Agent": "atlas-eval/0.1",
         }
-        data = self._send(self.base_url, headers, payload)
+        try:
+            data = self._send(self.base_url, headers, payload)
+        except RuntimeError as exc:
+            msg = str(exc)
+            if "tool_use_failed" in msg or "Tool choice is none" in msg:
+                retry_messages = list(payload["messages"])
+                if not tools:
+                    retry_payload = {
+                        **payload,
+                        "messages": self._format_messages(
+                            system_prompt,
+                            [
+                                *messages,
+                                {
+                                    "role": "user",
+                                    "content": "Do NOT call any tools. Return ONLY the final JSON object as plain text.",
+                                },
+                            ],
+                            flatten_tools=True,
+                        ),
+                    }
+                    retry_payload.pop("tools", None)
+                else:
+                    retry_messages.append(
+                        {
+                            "role": "user",
+                            "content": "Previous tool call was rejected. Either call a valid tool with valid JSON arguments or return the final JSON answer.",
+                        }
+                    )
+                    retry_payload = {**payload, "messages": retry_messages}
+                data = self._send(self.base_url, headers, retry_payload)
+            else:
+                raise
         choice = (data.get("choices") or [{}])[0]
         message = choice.get("message") or {}
         tool_calls: list[ToolCall] = []
@@ -369,40 +531,101 @@ class OpenAIModelClient(_HttpModelClient):
                     arguments=parsed_args if isinstance(parsed_args, dict) else {},
                 )
             )
-        usage = data.get("usage") or {}
+        usage = data.get("usage")
+        if not isinstance(usage, dict):
+            usage = {}
+        completion_details = usage.get("completion_tokens_details")
+        if not isinstance(completion_details, dict):
+            completion_details = {}
+        prompt_details = usage.get("prompt_tokens_details")
+        if not isinstance(prompt_details, dict):
+            prompt_details = {}
         return ModelResponse(
             text=str(message.get("content") or ""),
             tool_calls=tool_calls,
-            input_tokens=int(usage.get("prompt_tokens", 0)),
-            output_tokens=int(usage.get("completion_tokens", 0)),
-            stop_reason=str(choice.get("finish_reason", "")),
+            input_tokens=int(usage.get("prompt_tokens") or 0),
+            output_tokens=int(usage.get("completion_tokens") or 0),
+            stop_reason=str(choice.get("finish_reason") or ""),
             raw=data,
+            reasoning_tokens=int(completion_details.get("reasoning_tokens") or 0),
+            cached_tokens=int(prompt_details.get("cached_tokens") or 0),
         )
 
 
-class GeminiModelClient(_HttpModelClient):
-    """Stdlib HTTP client for Google Gemini `generateContent` REST API."""
+class GroqModelClient(OpenAIModelClient):
+    """Stdlib HTTP client for Groq's OpenAI-compatible Chat Completions API."""
 
-    provider_name = "gemini"
+    provider_name = "groq"
 
     def __init__(
         self,
-        model_id: str,
+        model_id: str = DEFAULT_GROQ_MODEL,
         *,
         api_key: str | None = None,
-        base_url: str = "https://generativelanguage.googleapis.com/v1beta/models",
+        base_url: str = GROQ_BASE_URL,
         timeout: float = 120.0,
         transport: JsonTransport | None = None,
     ) -> None:
         super().__init__(
             model_id,
             api_key=api_key,
-            env_var="GEMINI_API_KEY",
-            provider_name="gemini",
             base_url=base_url,
+            env_var="GROQ_API_KEY",
+            provider_name="groq",
             timeout=timeout,
             transport=transport,
         )
+
+
+class GeminiModelClient(_HttpModelClient):
+    """Stdlib HTTP client for Google AI Studio / Gemini `generateContent` REST API."""
+
+    provider_name = "gemini"
+
+    def __init__(
+        self,
+        model_id: str = DEFAULT_GEMINI_MODEL,
+        *,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        timeout: float = 120.0,
+        transport: JsonTransport | None = None,
+    ) -> None:
+        resolved_base = (
+            base_url
+            or os.environ.get("GEMINI_BASE_URL", "").strip()
+            or GOOGLE_AI_STUDIO_BASE_URL
+        )
+        super().__init__(
+            model_id,
+            api_key=api_key,
+            env_var=("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+            provider_name="gemini",
+            base_url=resolved_base,
+            timeout=timeout,
+            transport=transport,
+        )
+
+    @staticmethod
+    def _sanitize_schema(schema: dict[str, Any]) -> dict[str, Any]:
+        """Strip JSON Schema keywords rejected by Gemini `FunctionDeclaration.parameters`."""
+
+        cleaned: dict[str, Any] = {}
+        for key, value in schema.items():
+            if key in ("default", "minimum", "maximum", "additionalProperties"):
+                continue
+            if key == "properties" and isinstance(value, dict):
+                cleaned[key] = {
+                    prop_name: GeminiModelClient._sanitize_schema(prop_schema)
+                    if isinstance(prop_schema, dict)
+                    else prop_schema
+                    for prop_name, prop_schema in value.items()
+                }
+            elif key == "items" and isinstance(value, dict):
+                cleaned[key] = GeminiModelClient._sanitize_schema(value)
+            else:
+                cleaned[key] = value
+        return cleaned
 
     @staticmethod
     def _format_contents(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -425,14 +648,15 @@ class GeminiModelClient(_HttpModelClient):
             if text:
                 parts.append({"text": str(text)})
             for tc in msg.get("tool_calls") or ():
-                parts.append(
-                    {
-                        "functionCall": {
-                            "name": tc["name"],
-                            "args": tc.get("arguments") or {},
-                        }
+                part: dict[str, Any] = {
+                    "functionCall": {
+                        "name": tc["name"],
+                        "args": tc.get("arguments") or {},
                     }
-                )
+                }
+                if tc.get("thought_signature"):
+                    part["thoughtSignature"] = tc["thought_signature"]
+                parts.append(part)
             return {"role": "model", "parts": parts or [{"text": ""}]}
 
         return _format_batched_tool_messages(
@@ -462,49 +686,63 @@ class GeminiModelClient(_HttpModelClient):
             },
         }
         if tools:
-            payload["tools"] = [
-                {
-                    "functionDeclarations": [
-                        {
-                            "name": t["name"],
-                            "description": t.get("description", ""),
-                            "parameters": t.get("inputSchema", {"type": "object", "properties": {}}),
-                        }
-                        for t in tools
-                    ]
+            declarations: list[dict[str, Any]] = []
+            for t in tools:
+                decl: dict[str, Any] = {
+                    "name": t["name"],
+                    "description": t.get("description", ""),
                 }
-            ]
+                raw_schema = t.get("inputSchema")
+                if isinstance(raw_schema, dict) and raw_schema.get("properties"):
+                    decl["parameters"] = self._sanitize_schema(raw_schema)
+                declarations.append(decl)
+            payload["tools"] = [{"functionDeclarations": declarations}]
         headers = {
             "x-goog-api-key": self._api_key,
             "Content-Type": "application/json",
         }
         data = self._send(url, headers, payload)
-        candidate = (data.get("candidates") or [{}])[0]
-        parts = (candidate.get("content") or {}).get("parts") or []
+        candidates = data.get("candidates")
+        if not isinstance(candidates, list) or not candidates:
+            feedback = data.get("promptFeedback")
+            if isinstance(feedback, dict) and feedback.get("blockReason"):
+                raise RuntimeError(
+                    f"Gemini blocked request ({feedback.get('blockReason')})"
+                )
+            raise RuntimeError("Gemini returned no candidates in response.")
+        candidate = candidates[0] if isinstance(candidates[0], dict) else {}
+        content = candidate.get("content")
+        parts = content.get("parts") if isinstance(content, dict) else []
+        if not isinstance(parts, list):
+            parts = []
         texts: list[str] = []
         tool_calls: list[ToolCall] = []
         for idx, part in enumerate(parts):
             if not isinstance(part, dict):
                 continue
-            if "text" in part:
+            if "text" in part and not part.get("thought"):
                 texts.append(str(part["text"]))
             if "functionCall" in part:
                 fc = part["functionCall"] or {}
                 args = fc.get("args")
+                sig = part.get("thoughtSignature")
                 tool_calls.append(
                     ToolCall(
                         id=f"gemini-call-{idx + 1}",
                         name=str(fc.get("name", "")),
                         arguments=args if isinstance(args, dict) else {},
+                        thought_signature=str(sig) if isinstance(sig, str) and sig else None,
                     )
                 )
-        usage = data.get("usageMetadata") or {}
+        usage = data.get("usageMetadata")
+        if not isinstance(usage, dict):
+            usage = {}
         return ModelResponse(
             text="\n".join(t for t in texts if t),
             tool_calls=tool_calls,
-            input_tokens=int(usage.get("promptTokenCount", 0)),
-            output_tokens=int(usage.get("candidatesTokenCount", 0)),
-            stop_reason=str(candidate.get("finishReason", "")),
+            input_tokens=int(usage.get("promptTokenCount") or 0),
+            output_tokens=int(usage.get("candidatesTokenCount") or 0),
+            stop_reason=str(candidate.get("finishReason") or ""),
             raw=data,
         )
 
@@ -562,7 +800,7 @@ class ScriptedModelClient:
 
 
 def create_model_client(provider: str, model_id: str, **kwargs: Any) -> ModelClient:
-    """Instantiate a `ModelClient` for `provider` (`anthropic`, `openai`, or `gemini`)."""
+    """Instantiate a `ModelClient` for `provider` (`anthropic`, `openai`, `gemini`, or `groq`)."""
 
     normalized = provider.strip().lower()
     if normalized == "anthropic":
@@ -571,4 +809,6 @@ def create_model_client(provider: str, model_id: str, **kwargs: Any) -> ModelCli
         return OpenAIModelClient(model_id, **kwargs)
     if normalized == "gemini":
         return GeminiModelClient(model_id, **kwargs)
+    if normalized == "groq":
+        return GroqModelClient(model_id, **kwargs)
     raise ValueError(f"Unsupported model provider: {provider!r}")
