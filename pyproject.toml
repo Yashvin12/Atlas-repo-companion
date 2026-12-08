@@ -15,6 +15,13 @@ dependencies = [
 
 [project.scripts]
 atlas = "atlas.cli:main"
+atlas-ui = "atlas.ui:main"
+
+[project.optional-dependencies]
+ui = [
+    "fastapi>=0.115.0,<1.0",
+    "uvicorn>=0.32.0,<1.0",
+]
 
 [dependency-groups]
 dev = ["pytest==9.2.0"]
