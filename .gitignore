@@ -9,3 +9,12 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+
+# Generated Atlas artifacts (do not commit/push)
+.atlas/
+CODEMAP.md
+atlas-bundle/
+
+# Frontend dependencies & build caches
+node_modules/
+frontend/tsconfig.tsbuildinfo
