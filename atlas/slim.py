@@ -442,15 +442,12 @@ def _refresh_codemap(root: Path) -> tuple[str, ...]:
     return ()
 
 
-def slim_repository(
+def _plan_slim(
     root: Path | str,
     *,
     input_path: str = "AGENTS.md",
-    no_llm: bool = False,
-    max_cost_usd: float = DEFAULT_MAX_COST_USD,
-    phraser: TriggerPhraser | None = None,
-) -> SlimReport:
-    """Relocate detail from a root instruction file into Triggered Skills."""
+) -> dict:
+    """Compute a read-only Slim relocation plan without modifying files."""
 
     root_path = Path(root)
     if not root_path.exists():
@@ -465,9 +462,6 @@ def slim_repository(
     source_path = root_path / source_rel
     if not source_path.is_file():
         raise SlimError(f"input file not found: {source_rel.as_posix()}")
-
-    if not math.isfinite(max_cost_usd) or max_cost_usd < 0:
-        raise SlimError("--max-cost must be a finite number zero or greater")
 
     original = _normalize_text(source_path.read_text(encoding="utf-8"))
     title, blocks = parse_blocks(original)
@@ -520,6 +514,101 @@ def slim_repository(
 
     relocated.sort(key=lambda block: block.index)
     estimate = estimate_slim_cost(relocated)
+    return {
+        "root_path": root_path,
+        "source_rel": source_rel,
+        "original": original,
+        "agents_text": agents_text,
+        "kept": kept,
+        "relocated": relocated,
+        "estimate": estimate,
+    }
+
+
+def init_lean_agents(root: Path | str, *, overwrite: bool = False) -> Path:
+    """Create a Lean AGENTS.md file with the canonical required sections."""
+
+    root_path = Path(root)
+    if not root_path.exists():
+        raise SlimError(f"root not found: {root_path}")
+    if not root_path.is_dir():
+        raise SlimError(f"root is not a directory: {root_path}")
+    root_path = root_path.resolve()
+
+    agents_path = root_path / "AGENTS.md"
+    if agents_path.exists() and not overwrite:
+        raise SlimError("AGENTS.md already exists")
+
+    content = _render_agents(root_path.name, _canonical_bodies())
+    agents_path.write_bytes(content.encode("utf-8"))
+    return agents_path
+
+
+def preview_slim(
+    root: Path | str,
+    *,
+    input_path: str = "AGENTS.md",
+) -> dict:
+    """Return a JSON-serializable dry-run preview of `atlas slim`."""
+
+    plan = _plan_slim(root, input_path=input_path)
+    original = plan["original"]
+    agents_text = plan["agents_text"]
+    relocated: list[SlimBlock] = plan["relocated"]
+    estimate: SlimCostEstimate = plan["estimate"]
+    return {
+        "input_path": plan["source_rel"].as_posix(),
+        "current_lines": _line_count(original),
+        "current_tokens": estimate_tokens(original),
+        "projected_lines": _line_count(agents_text),
+        "projected_tokens": estimate_tokens(agents_text),
+        "max_lines": LEAN_AGENTS_MAX_LINES,
+        "max_tokens": LEAN_AGENTS_MAX_TOKENS,
+        "within_budget": _within_budget(agents_text),
+        "kept": list(plan["kept"]),
+        "projected_agents_text": agents_text,
+        "relocated_blocks": [
+            {
+                "index": block.index,
+                "heading": block.heading or "(preamble)",
+                "anchor": block.anchor,
+                "slug": _slugify(block.heading) if block.heading else "preamble",
+                "trigger": _trigger_for(block),
+                "lines": _line_count(block.raw),
+                "tokens": estimate_tokens(block.raw),
+            }
+            for block in relocated
+        ],
+        "cost_estimate": {
+            "input_tokens": estimate.input_tokens,
+            "output_tokens": estimate.output_tokens,
+            "cost_usd": round(estimate.cost_usd, 6),
+        },
+    }
+
+
+def slim_repository(
+    root: Path | str,
+    *,
+    input_path: str = "AGENTS.md",
+    no_llm: bool = False,
+    max_cost_usd: float = DEFAULT_MAX_COST_USD,
+    phraser: TriggerPhraser | None = None,
+) -> SlimReport:
+    """Relocate detail from a root instruction file into Triggered Skills."""
+
+    if not math.isfinite(max_cost_usd) or max_cost_usd < 0:
+        raise SlimError("--max-cost must be a finite number zero or greater")
+
+    plan = _plan_slim(root, input_path=input_path)
+    root_path: Path = plan["root_path"]
+    source_rel: Path = plan["source_rel"]
+    original: str = plan["original"]
+    agents_text: str = plan["agents_text"]
+    kept: list[str] = plan["kept"]
+    relocated: list[SlimBlock] = plan["relocated"]
+    estimate: SlimCostEstimate = plan["estimate"]
+
     if not no_llm and estimate.cost_usd > max_cost_usd:
         raise SlimBudgetError(estimate.cost_usd, max_cost_usd)
 

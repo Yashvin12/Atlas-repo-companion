@@ -399,6 +399,8 @@ def _parse_files(
 
 def _python_modules(parsed: list[ParsedFile]) -> dict[str, str]:
     modules: dict[str, str] = {}
+    package_dirs: set[str] = set()
+    py_entries: list[tuple[list[str], str]] = []
     for parsed_file in parsed:
         if parsed_file.family != "python":
             continue
@@ -407,9 +409,32 @@ def _python_modules(parsed: list[ParsedFile]) -> dict[str, str]:
         stem = filename.rsplit(".", 1)[0]
         if stem == "__init__":
             module_parts = parts[:-1]
+            if module_parts:
+                package_dirs.add("/".join(module_parts))
         else:
             module_parts = [*parts[:-1], stem]
+        py_entries.append((module_parts, parsed_file.path))
         modules.setdefault(".".join(module_parts), parsed_file.path)
+
+    # Support monorepo / source-root layouts (e.g. backend/app/..., src/pkg/...)
+    # by indexing unambiguous aliases stripped of leading non-package directories.
+    aliases: dict[str, set[str]] = {}
+    for module_parts, path in py_entries:
+        dir_parts = path.split("/")[:-1]
+        for idx in range(1, len(dir_parts) + 1):
+            prefix = "/".join(dir_parts[:idx])
+            if prefix in package_dirs:
+                break
+            stripped = module_parts[idx:]
+            if not stripped:
+                continue
+            alias = ".".join(stripped)
+            if alias not in modules:
+                aliases.setdefault(alias, set()).add(path)
+
+    for alias, paths in aliases.items():
+        if len(paths) == 1:
+            modules[alias] = next(iter(paths))
     return modules
 
 
@@ -1003,6 +1028,7 @@ def run_build(path_argument: str) -> int:
     print(
         f"atlas build: {len(graph['files'])} files, "
         f"{len(graph['symbols'])} symbols, {len(graph['entries'])} entries; "
-        f"CODEMAP.md{capped}"
+        f"CODEMAP.md{capped}",
+        flush=True,
     )
     return 0
