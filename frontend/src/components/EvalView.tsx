@@ -35,9 +35,28 @@ const CATEGORY_LABELS: Record<string, { title: string; summary: string }> = {
 
 interface EvalViewProps {
   repoName?: string;
+  sourceSha?: string | null;
+  graphHash?: string | null;
+  onRefreshOverview?: () => Promise<void> | void;
 }
 
-export function EvalView({ repoName }: EvalViewProps) {
+function formatSignedNumber(value: number): string {
+  if (value > 0) return `+${value.toLocaleString()}`;
+  return value.toLocaleString();
+}
+
+function formatUsageLabel(source?: string): string {
+  if (source === "estimated") return "Estimated (provider metadata unavailable)";
+  if (source === "mixed") return "Mixed (actual + estimated steps)";
+  return "Actual (provider usage metadata)";
+}
+
+export function EvalView({
+  repoName,
+  sourceSha,
+  graphHash,
+  onRefreshOverview,
+}: EvalViewProps) {
   const [data, setData] = useState<EvalSuiteResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -80,6 +99,12 @@ export function EvalView({ repoName }: EvalViewProps) {
     loadEval();
   }, []);
 
+  useEffect(() => {
+    setCompareResult(null);
+    setCompareError(null);
+    loadEval();
+  }, [repoName, sourceSha, graphHash]);
+
   const effectiveModelId =
     selectedModel === "__custom__"
       ? customModel.trim() ||
@@ -99,6 +124,7 @@ export function EvalView({ repoName }: EvalViewProps) {
     }
     setComparing(true);
     setCompareError(null);
+    setCompareResult(null);
     try {
       const res = await api.evalCompare({
         question: question.trim(),
@@ -110,6 +136,7 @@ export function EvalView({ repoName }: EvalViewProps) {
         scope: scope.trim() || undefined,
       });
       setCompareResult(res);
+      void onRefreshOverview?.();
     } catch (err) {
       setCompareError((err as Error).message);
     } finally {
@@ -241,6 +268,9 @@ export function EvalView({ repoName }: EvalViewProps) {
               onChange={(e) => {
                 const next = e.target.value as "gemini" | "groq" | "anthropic" | "openai";
                 setProvider(next);
+                setCustomModel("");
+                setCompareResult(null);
+                setCompareError(null);
                 if (next === "gemini") {
                   setSelectedModel(data.runner?.default_gemini_model ?? "gemini-3.8-flash");
                 } else if (next === "groq") {
@@ -275,7 +305,11 @@ export function EvalView({ repoName }: EvalViewProps) {
                 <select
                   id="eval-model-select"
                   value={selectedModel}
-                  onChange={(e) => setSelectedModel(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedModel(e.target.value);
+                    setCompareResult(null);
+                    setCompareError(null);
+                  }}
                   className="w-full rounded-[6px] border border-[var(--border)] bg-[var(--code-bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)]"
                 >
                   {(provider === "groq"
@@ -360,7 +394,11 @@ export function EvalView({ repoName }: EvalViewProps) {
             <select
               id="eval-live-modes"
               value={runModes}
-              onChange={(e) => setRunModes(e.target.value as "atlas" | "both" | "grep_only")}
+              onChange={(e) => {
+                setRunModes(e.target.value as "atlas" | "both" | "grep_only");
+                setCompareResult(null);
+                setCompareError(null);
+              }}
               className="w-full rounded-[6px] border border-[var(--border)] bg-[var(--code-bg)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)]"
             >
               <option value="atlas">With Atlas only (fast · uses Code Graph)</option>
@@ -451,26 +489,166 @@ export function EvalView({ repoName }: EvalViewProps) {
           </div>
         )}
 
-        {compareResult && (
-          <div className="space-y-3 border-t border-[var(--border)] pt-4">
+        {compareResult && (() => {
+          const atlasRes = compareResult.modes.atlas;
+          const grepRes = compareResult.modes.grep_only;
+          const hasBoth = Boolean(atlasRes && grepRes);
+          const deltas = compareResult.deltas;
+          const pctLabel =
+            deltas && deltas.total_tokens_pct !== null && deltas.total_tokens_pct !== undefined
+              ? `${deltas.total_tokens_pct > 0 ? "+" : ""}${deltas.total_tokens_pct.toFixed(1)}%`
+              : "—";
+          const metricRows: {
+            label: string;
+            atlasVal?: number;
+            grepVal?: number;
+            deltaVal?: number;
+            highlight?: boolean;
+          }[] = [
+            {
+              label: "Input tokens",
+              atlasVal: atlasRes?.input_tokens,
+              grepVal: grepRes?.input_tokens,
+              deltaVal: deltas?.input_tokens,
+            },
+            {
+              label: "Output tokens",
+              atlasVal: atlasRes?.output_tokens,
+              grepVal: grepRes?.output_tokens,
+              deltaVal: deltas?.output_tokens,
+            },
+            {
+              label: "Reasoning tokens",
+              atlasVal: atlasRes?.reasoning_tokens ?? 0,
+              grepVal: grepRes?.reasoning_tokens ?? 0,
+              deltaVal: deltas?.reasoning_tokens,
+            },
+            {
+              label: "Cached tokens",
+              atlasVal: atlasRes?.cached_tokens ?? 0,
+              grepVal: grepRes?.cached_tokens ?? 0,
+              deltaVal: deltas?.cached_tokens,
+            },
+            {
+              label: "Total tokens",
+              atlasVal: atlasRes?.total_tokens,
+              grepVal: grepRes?.total_tokens,
+              deltaVal: deltas?.total_tokens,
+              highlight: true,
+            },
+            {
+              label: "API requests",
+              atlasVal: atlasRes ? (atlasRes.api_requests ?? atlasRes.steps) : undefined,
+              grepVal: grepRes ? (grepRes.api_requests ?? grepRes.steps) : undefined,
+              deltaVal: deltas?.api_requests,
+            },
+            {
+              label: "Tool calls",
+              atlasVal: atlasRes ? (atlasRes.tool_calls_count ?? atlasRes.tool_calls.length) : undefined,
+              grepVal: grepRes ? (grepRes.tool_calls_count ?? grepRes.tool_calls.length) : undefined,
+              deltaVal: deltas?.tool_calls,
+            },
+            {
+              label: "Navigation steps",
+              atlasVal: atlasRes?.steps,
+              grepVal: grepRes?.steps,
+              deltaVal: deltas?.steps,
+            },
+          ];
+
+          return (
+          <div className="space-y-4 border-t border-[var(--border)] pt-4">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-semibold text-[var(--text-primary)]">
-                Results on <code className="font-mono">{compareResult.repo_name}</code> (
-                <code className="font-mono">{compareResult.model}</code>)
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-[var(--text-primary)]">
+                  Results on <code className="font-mono">{compareResult.repo_name}</code> (
+                  <code className="font-mono">{compareResult.model}</code>)
+                </span>
+                {compareResult.source_sha && (
+                  <span className="rounded border border-[var(--border)] bg-[var(--bg-muted)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
+                    SHA {compareResult.source_sha.slice(0, 8)}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`inline-flex items-center gap-1 rounded-[4px] border px-2 py-0.5 font-mono text-[11px] font-medium ${
+                    compareResult.isolated_context !== false
+                      ? "border-[var(--success)]/30 bg-[var(--success-faint)] text-[var(--success-fg)]"
+                      : "border-[var(--warn)]/30 bg-[var(--warn-faint)] text-[var(--warn)]"
+                  }`}
+                >
+                  Isolated context: {compareResult.isolated_context !== false ? "Yes" : "No"}
+                  {compareResult.comparison_id ? ` · #${compareResult.comparison_id.slice(0, 6)}` : ""}
+                </span>
+                <span className="rounded-[4px] border border-[var(--border)] bg-[var(--bg-muted)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+                  {formatUsageLabel(compareResult.usage_source)}
+                </span>
+                {deltas && (
+                  <span className="rounded-[4px] border border-[var(--ochre-border)] bg-[var(--ochre-faint)] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--ochre)]">
+                    Diff (Atlas − Grep): {formatSignedNumber(deltas.total_tokens)} tokens ({pctLabel}) ·{" "}
+                    {formatSignedNumber(deltas.steps)} steps
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="overflow-x-auto rounded-[8px] border border-[var(--border)] bg-[var(--bg-muted)]">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--border)] bg-[var(--bg-card)] text-[11px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                    <th className="px-3.5 py-2.5">Metric</th>
+                    {atlasRes && <th className="px-3.5 py-2.5 text-right">Atlas</th>}
+                    {grepRes && <th className="px-3.5 py-2.5 text-right">Grep</th>}
+                    {hasBoth && <th className="px-3.5 py-2.5 text-right">Difference (Atlas − Grep)</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {metricRows.map((row) => (
+                    <tr
+                      key={row.label}
+                      className={`border-b border-[var(--border)] last:border-b-0 ${
+                        row.highlight ? "bg-[var(--bg-card)]/60 font-semibold" : ""
+                      }`}
+                    >
+                      <td className="px-3.5 py-2 text-[var(--text-primary)]">{row.label}</td>
+                      {atlasRes && (
+                        <td className="px-3.5 py-2 text-right font-mono text-[var(--text-primary)]">
+                          {row.atlasVal !== undefined ? row.atlasVal.toLocaleString() : "—"}
+                        </td>
+                      )}
+                      {grepRes && (
+                        <td className="px-3.5 py-2 text-right font-mono text-[var(--text-primary)]">
+                          {row.grepVal !== undefined ? row.grepVal.toLocaleString() : "—"}
+                        </td>
+                      )}
+                      {hasBoth && (
+                        <td className="px-3.5 py-2 text-right font-mono text-[var(--text-secondary)]">
+                          {row.deltaVal !== undefined ? formatSignedNumber(row.deltaVal) : "—"}
+                          {row.highlight && pctLabel !== "—" ? ` (${pctLabel})` : ""}
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--border)] bg-[var(--bg-muted)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
+              <span>
+                Token accounting: <strong className="text-[var(--text-primary)]">{formatUsageLabel(compareResult.usage_source)}</strong> ·
+                Context isolation: <strong className="text-[var(--text-primary)]">{compareResult.isolated_context !== false ? "Fresh per-run messages & state" : "Shared"}</strong>
               </span>
-              {compareResult.deltas && (
-                <span className="rounded-[4px] border border-[var(--ochre-border)] bg-[var(--ochre-faint)] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--ochre)]">
-                  Delta (Atlas − Grep): {compareResult.deltas.steps >= 0 ? "+" : ""}
-                  {compareResult.deltas.steps} steps ·{" "}
-                  {compareResult.deltas.total_tokens >= 0 ? "+" : ""}
-                  {compareResult.deltas.total_tokens.toLocaleString()} tokens
+              {deltas && (
+                <span className="font-mono">
+                  Absolute diff: {formatSignedNumber(deltas.total_tokens)} tokens · Percentage diff: {pctLabel}
                 </span>
               )}
             </div>
 
             <div
               className={`grid gap-4 ${
-                compareResult.modes.atlas && compareResult.modes.grep_only
+                atlasRes && grepRes
                   ? "md:grid-cols-2"
                   : ""
               }`}
@@ -479,26 +657,46 @@ export function EvalView({ repoName }: EvalViewProps) {
                 .filter((mKey) => Boolean(compareResult.modes[mKey]))
                 .map((mKey) => {
                   const modeRes = compareResult.modes[mKey]!;
+                  const toolPayloadInfo = [
+                    modeRes.tool_input_tokens != null
+                      ? `tool prompt tokens: ${modeRes.tool_input_tokens.toLocaleString()}`
+                      : null,
+                    modeRes.tool_call_args_chars !== undefined
+                      ? `call args: ${modeRes.tool_call_args_chars.toLocaleString()} chars`
+                      : null,
+                    modeRes.tool_result_chars !== undefined
+                      ? `tool output: ${modeRes.tool_result_chars.toLocaleString()} chars`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+
                   return (
                     <div
                       key={mKey}
                       className="space-y-2.5 rounded-[8px] border border-[var(--border)] bg-[var(--bg-muted)] p-4 text-xs"
                     >
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-semibold text-[var(--text-primary)]">
                           {mKey === "atlas" ? "With Atlas" : "Keyword Search (Grep-Only)"}
                         </span>
                         <span className="font-mono text-[11px] text-[var(--text-secondary)]">
-                          {modeRes.steps} steps · {modeRes.total_tokens.toLocaleString()} tokens
+                          {modeRes.steps} steps · {modeRes.api_requests ?? modeRes.steps} reqs ·{" "}
+                          {modeRes.total_tokens.toLocaleString()} tokens ({modeRes.usage_source ?? "actual"})
                         </span>
                       </div>
+                      {toolPayloadInfo && (
+                        <div className="font-mono text-[11px] text-[var(--text-muted)]">
+                          Tool payload: {toolPayloadInfo}
+                        </div>
+                      )}
                       {modeRes.error && (
                         <div className="rounded bg-[var(--danger-faint)] px-2.5 py-1.5 text-[11px] text-[var(--danger)]">
                           {modeRes.error}
                         </div>
                       )}
                       <div className="text-[11px] text-[var(--text-muted)]">
-                        Tool calls ({modeRes.tool_calls.length}):{" "}
+                        Tool calls ({modeRes.tool_calls_count ?? modeRes.tool_calls.length}):{" "}
                         <span className="font-mono text-[var(--text-secondary)]">
                           {modeRes.tool_calls.map((c) => c.name).join(" → ") || "none"}
                         </span>
@@ -513,7 +711,8 @@ export function EvalView({ repoName }: EvalViewProps) {
                 })}
             </div>
           </div>
-        )}
+          );
+        })()}
       </section>
 
       {/* Built-In Reference Benchmark (Separate from Active Repository) */}

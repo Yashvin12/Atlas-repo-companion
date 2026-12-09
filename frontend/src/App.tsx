@@ -78,6 +78,12 @@ export default function App() {
     loadOverview();
   }, [loadOverview]);
 
+  useEffect(() => {
+    if (tab === "eval") {
+      loadOverview();
+    }
+  }, [tab, loadOverview]);
+
   const handleRebuild = async () => {
     setBusyAction("build");
     setBanner(null);
@@ -403,6 +409,9 @@ export default function App() {
               <EvalView
                 key={`eval-${refreshTick}`}
                 repoName={overview.repo_name}
+                sourceSha={overview.source_sha}
+                graphHash={overview.graph_hash}
+                onRefreshOverview={loadOverview}
               />
             )}
             {tab === "export" && (

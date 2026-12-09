@@ -425,15 +425,28 @@ export interface EvalSuiteResponse {
 
 export interface EvalCompareModeResult {
   mode: "atlas" | "grep_only";
+  run_id?: string;
+  isolated_context?: boolean;
   steps: number;
+  api_requests?: number;
   input_tokens: number;
   output_tokens: number;
+  reasoning_tokens?: number;
+  cached_tokens?: number;
   total_tokens: number;
+  tool_calls_count?: number;
+  tool_input_tokens?: number | null;
+  tool_output_tokens?: number | null;
+  tool_call_args_chars?: number;
+  tool_result_chars?: number;
+  usage_source?: "actual" | "estimated" | "mixed" | string;
+  duration_ms?: number;
   tool_calls: {
     step: number;
     id: string;
     name: string;
     arguments: Record<string, unknown>;
+    response_chars?: number;
     error: string | null;
   }[];
   raw_answer: string;
@@ -443,20 +456,31 @@ export interface EvalCompareModeResult {
 }
 
 export interface EvalCompareResponse {
+  comparison_id?: string;
+  isolated_context?: boolean;
   repo_name: string;
+  source_sha?: string | null;
+  graph_hash?: string | null;
   provider: string;
   model: string;
+  max_steps?: number;
   question: string;
   scope?: string | null;
+  usage_source?: "actual" | "estimated" | "mixed" | string;
   modes: {
     atlas?: EvalCompareModeResult;
     grep_only?: EvalCompareModeResult;
   };
   deltas: {
     steps: number;
+    api_requests?: number;
+    tool_calls?: number;
     input_tokens: number;
     output_tokens: number;
+    reasoning_tokens?: number;
+    cached_tokens?: number;
     total_tokens: number;
+    total_tokens_pct?: number | null;
   } | null;
 }
 
