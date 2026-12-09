@@ -1005,6 +1005,7 @@ def create_app(repo_root: Path | str, *, dist_dir: Path | None = None) -> FastAP
 
     @app.post("/api/eval/compare")
     def api_eval_compare(body: EvalCompareRequest) -> dict[str, Any]:
+        state.reload()
         _require_graph(state)
         question = body.question.strip()
         if not question:
