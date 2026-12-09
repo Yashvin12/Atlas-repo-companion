@@ -298,3 +298,154 @@ def test_ui_eval_reports_gemini_runner_and_runs_live_comparison(
     atlas_data = atlas_only.json()
     assert set(atlas_data["modes"].keys()) == {"atlas"}
     assert atlas_data["deltas"] is None
+
+
+def test_ui_eval_compare_isolates_sessions_models_and_repos(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import json
+    from eval.models import GeminiModelClient, GroqModelClient
+
+    seen_prompts_by_call: list[dict] = []
+
+    def fake_factory(provider: str, model_id: str, **kwargs):
+        if provider == "gemini":
+            def gem_transport(url: str, headers: dict, payload: dict) -> dict:
+                seen_prompts_by_call.append({"provider": provider, "model": model_id, "contents": payload["contents"]})
+                has_fn = any(
+                    isinstance(p, dict) and "functionResponse" in p
+                    for m in payload["contents"]
+                    for p in m.get("parts", [])
+                )
+                has_atlas = any(
+                    d.get("name") == "list_entries"
+                    for t in payload.get("tools", [])
+                    for d in t.get("functionDeclarations", [])
+                )
+                if not has_fn:
+                    fn = "list_entries" if has_atlas else "list_files"
+                    return {
+                        "candidates": [{"content": {"parts": [{"functionCall": {"name": fn, "args": {}}}]}, "finishReason": "STOP"}],
+                        "usageMetadata": {
+                            "promptTokenCount": 100,
+                            "candidatesTokenCount": 15,
+                            "thoughtsTokenCount": 25,
+                            "cachedContentTokenCount": 10,
+                            "totalTokenCount": 140,
+                        },
+                    }
+                return {
+                    "candidates": [{"content": {"parts": [{"text": '{"symbols":["symbol:app.py#run"],"call_chain":[],"signatures":{},"files":["app.py"],"explanation":"ok"}'}]}, "finishReason": "STOP"}],
+                    "usageMetadata": {
+                        "promptTokenCount": 150,
+                        "candidatesTokenCount": 20,
+                        "thoughtsTokenCount": 30,
+                        "cachedContentTokenCount": 20,
+                        "totalTokenCount": 200,
+                    },
+                }
+            return GeminiModelClient(model_id, api_key=kwargs.get("api_key") or "test-gem", transport=gem_transport)
+
+        def groq_transport(url: str, headers: dict, payload: dict) -> dict:
+            seen_prompts_by_call.append({"provider": provider, "model": model_id, "messages": payload["messages"]})
+            return {
+                "choices": [{"message": {"content": '{"symbols":["symbol:app.py#run"],"call_chain":[],"signatures":{},"files":["app.py"],"explanation":"ok"}'}, "finish_reason": "stop"}],
+                "usage": {
+                    "prompt_tokens": 90,
+                    "completion_tokens": 30,
+                    "total_tokens": 120,
+                    "completion_tokens_details": {"reasoning_tokens": 10},
+                    "prompt_tokens_details": {"cached_tokens": 0},
+                },
+            }
+        return GroqModelClient(model_id, api_key=kwargs.get("api_key") or "gsk_test", transport=groq_transport)
+
+    monkeypatch.setattr("atlas.ui.app.create_model_client", fake_factory)
+
+    # Repo A (existing UI session)
+    repo_a = copy_fixture(tmp_path / "a", "python_repo")
+    client_existing = TestClient(create_app(repo_a), base_url="http://127.0.0.1:8420")
+    assert client_existing.post("/api/build").status_code == 200
+
+    # Run 1: Gemini 4 Hydrogen in existing session
+    r1 = client_existing.post(
+        "/api/eval/compare",
+        json={
+            "question": "First question on repo A",
+            "provider": "gemini",
+            "model_id": "gemini-4-hydrogen",
+            "api_key": "AIza-test",
+            "modes": "both",
+            "max_steps": 4,
+        },
+    ).json()
+    assert r1["isolated_context"] is True
+    assert r1["usage_source"] == "actual"
+    assert r1["modes"]["atlas"]["reasoning_tokens"] == 55
+    assert r1["modes"]["atlas"]["cached_tokens"] == 30
+    assert r1["modes"]["atlas"]["total_tokens"] == 340
+    assert r1["deltas"]["total_tokens"] == 0
+    assert r1["deltas"]["total_tokens_pct"] == 0.0
+
+    # Run 2: Switch to GPT-OSS-120B in same existing session
+    r2 = client_existing.post(
+        "/api/eval/compare",
+        json={
+            "question": "Second question on repo A",
+            "provider": "groq",
+            "model_id": "openai/gpt-oss-120b",
+            "api_key": "gsk_test",
+            "modes": "both",
+            "max_steps": 4,
+        },
+    ).json()
+    assert r2["modes"]["atlas"]["total_tokens"] == 120
+    assert r2["modes"]["atlas"]["reasoning_tokens"] == 10
+    assert all("First question" not in json.dumps(c) for c in seen_prompts_by_call[-2:])
+
+    # Scenario 7: Fresh session on same repo & question matches existing session exactly
+    r_existing_again = client_existing.post(
+        "/api/eval/compare",
+        json={
+            "question": "First question on repo A",
+            "provider": "gemini",
+            "model_id": "gemini-4-hydrogen",
+            "api_key": "AIza-test",
+            "modes": "both",
+            "max_steps": 4,
+        },
+    ).json()
+    client_fresh = TestClient(create_app(repo_a), base_url="http://127.0.0.1:8420")
+    r_fresh = client_fresh.post(
+        "/api/eval/compare",
+        json={
+            "question": "First question on repo A",
+            "provider": "gemini",
+            "model_id": "gemini-4-hydrogen",
+            "api_key": "AIza-test",
+            "modes": "both",
+            "max_steps": 4,
+        },
+    ).json()
+    assert r_existing_again["modes"]["atlas"]["total_tokens"] == r_fresh["modes"]["atlas"]["total_tokens"]
+    assert r_existing_again["modes"]["grep_only"]["total_tokens"] == r_fresh["modes"]["grep_only"]["total_tokens"]
+    assert r_existing_again["modes"]["atlas"]["steps"] == r_fresh["modes"]["atlas"]["steps"]
+
+    # Scenario 5: Switching to Repo B (and rebuilding) reports Repo B cleanly without leaking Repo A
+    repo_b = copy_fixture(tmp_path / "b", "python_entries_repo")
+    client_b = TestClient(create_app(repo_b), base_url="http://127.0.0.1:8420")
+    assert client_b.post("/api/build").status_code == 200
+    r_b = client_b.post(
+        "/api/eval/compare",
+        json={
+            "question": "Inspect entries in repo B",
+            "provider": "gemini",
+            "model_id": "gemini-4-hydrogen",
+            "api_key": "AIza-test",
+            "modes": "both",
+            "max_steps": 4,
+        },
+    ).json()
+    assert r_b["repo_name"] == "python_entries_repo"
+    assert r_b["graph_hash"] != r_fresh["graph_hash"]
+    assert all("First question on repo A" not in json.dumps(c) for c in seen_prompts_by_call[-4:])
