@@ -1177,8 +1177,587 @@ def test_token_optimizations_compaction_scope_siblings_and_wire_formatting(tmp_p
     )
     assert g_resp.text == '{"symbols":[]}'
     assert len(wire_payloads) == 2
+    assert wire_payloads[1].get("response_format") == {"type": "json_object"}
     assert all(m.get("role") != "tool" and "tool_calls" not in m for m in wire_payloads[0]["messages"])
     assert any("[Tool grep_search(" in str(m.get("content")) for m in wire_payloads[0]["messages"])
+
+
+def test_advanced_search_wire_dedup_and_bug_fixes(tmp_path: Path) -> None:
+    from eval.models import ModelResponse, ScriptedModelClient, ToolCall
+    from eval.runner import _compact_tool_result, _format_atlas_tool_for_llm, run_live_comparison
+    from eval.tools import AtlasWorkspaceTools
+
+    repo = tmp_path / "adv_repo"
+    (repo / "app" / "routers").mkdir(parents=True)
+    (repo / "app" / "routers" / "auth.py").write_text(
+        "def helper_auth_flag(x: bool) -> bool:\n    return x\n\n"
+        "def login_user(email: str) -> str:\n    return verify_token(email)\n\n"
+        "def verify_token(token: str) -> str:\n    return token\n\n"
+        "def register_user(email: str) -> str:\n    return email\n\n"
+        "def logout_user() -> None:\n    pass\n",
+        encoding="utf-8",
+    )
+    assert run_atlas("build", cwd=repo).returncode == 0
+
+    with AtlasWorkspaceTools(repo, compact_schemas=True, include_file_siblings=True) as tools:
+        # 1. Keyword search does not short-circuit on a single incidental signature hit.
+        auth_hits = tools.search_signatures("auth")
+        auth_ids = {m["id"] for m in auth_hits["matches"]}
+        assert "symbol:app/routers/auth.py#helper_auth_flag" in auth_ids
+        assert "symbol:app/routers/auth.py#login_user" in auth_ids
+        assert "symbol:app/routers/auth.py#register_user" in auth_ids
+
+        # 2. Comma-separated multi-symbol query works without requiring '|'.
+        comma_hits = tools.search_signatures("login_user, register_user")
+        assert {m["id"] for m in comma_hits["matches"]} == {
+            "symbol:app/routers/auth.py#login_user",
+            "symbol:app/routers/auth.py#register_user",
+        }
+
+        # 3. <path>#<name> without `symbol:` prefix resolves in resolve_symbol / get_callees.
+        callees = tools.get_callees("app/routers/auth.py#login_user", depth=1)
+        assert callees["found"] is True
+        assert {n["id"] for n in callees["nodes"]} == {
+            "symbol:app/routers/auth.py#login_user",
+            "symbol:app/routers/auth.py#verify_token",
+        }
+        comp_callees = _compact_tool_result(callees, tool_name="get_callees")
+        assert comp_callees["truncated"] is False
+
+        # 4. read_file supports line_start/line_end aliases.
+        rf = tools.read_file("app/routers/auth.py", line_start=4, line_end=5)
+        assert rf["start_line"] == 4
+        assert rf["end_line"] == 5
+        assert "def login_user" in rf["content"]
+
+        # 5. Single-file wire format groups >=4 symbols with id_prefix and complete footer.
+        file_sigs = tools.search_signatures(path="app/routers/auth.py")
+        wire_file = _format_atlas_tool_for_llm(
+            _compact_tool_result(file_sigs, tool_name="search_signatures"),
+            tool_name="search_signatures",
+            max_chars=2600,
+        )
+        assert "[id_prefix=symbol:app/routers/auth.py#]" in wire_file
+        assert "#login_user" in wire_file
+        assert "[complete file symbols;" in wire_file
+
+    # 6. Multiline read_file wire formatting preserves content lines under tight wire_cap.
+    multiline = {
+        "path": "app/routers/auth.py",
+        "start_line": 1,
+        "end_line": 40,
+        "total_lines": 40,
+        "content": "\n".join(f"line_{i} = {'x' * 50}" for i in range(1, 41)),
+    }
+    wire_read = _format_atlas_tool_for_llm(multiline, tool_name="read_file", max_chars=900)
+    assert "line_1 =" in wire_read
+    assert len(wire_read) <= 900
+
+    # 7. Cross-step deduplication: covered_sig_paths via siblings, partial read_file overlap, and sig_ref.
+    final_tool_outputs: list[str] = []
+    step_num = 0
+
+    def dedup_handler(*, messages: list[dict], tools: list[dict], **_) -> ModelResponse:
+        nonlocal step_num
+        step_num += 1
+        if not tools:
+            final_tool_outputs.extend(str(m["content"]) for m in messages if m["role"] == "tool")
+            return ModelResponse(
+                text=json.dumps({
+                    "symbols": ["symbol:app/routers/auth.py#login_user"],
+                    "call_chain": [],
+                    "signatures": {"symbol:app/routers/auth.py#login_user": "def login_user(email: str) -> str"},
+                    "files": ["app/routers/auth.py"],
+                    "explanation": "Done.",
+                }),
+                input_tokens=100,
+                output_tokens=20,
+            )
+        if step_num == 1:
+            return ModelResponse(
+                tool_calls=[
+                    ToolCall(id="s1", name="search_signatures", arguments={"path": "app/routers/auth.py", "query": "login_user"})
+                ],
+                input_tokens=50,
+                output_tokens=10,
+            )
+        if step_num == 2:
+            return ModelResponse(
+                tool_calls=[
+                    ToolCall(id="s2", name="search_signatures", arguments={"path": "app/routers/auth.py", "query": "register_user"})
+                ],
+                input_tokens=60,
+                output_tokens=10,
+            )
+        if step_num == 3:
+            return ModelResponse(
+                tool_calls=[
+                    ToolCall(id="s3", name="get_callees", arguments={"symbol": "app/routers/auth.py#login_user", "depth": 1})
+                ],
+                input_tokens=70,
+                output_tokens=10,
+            )
+        if step_num == 4:
+            return ModelResponse(
+                tool_calls=[
+                    ToolCall(id="s4", name="read_file", arguments={"path": "app/routers/auth.py", "start_line": 1, "end_line": 5})
+                ],
+                input_tokens=80,
+                output_tokens=10,
+            )
+        return ModelResponse(
+            tool_calls=[
+                ToolCall(id="s5", name="read_file", arguments={"path": "app/routers/auth.py", "start_line": 1, "end_line": 10})
+            ],
+            input_tokens=90,
+            output_tokens=10,
+        )
+
+    run_res = run_live_comparison(
+        repo,
+        question="Trace login_user",
+        model_client=ScriptedModelClient(handler=dedup_handler, model_id="openai/gpt-oss-20b"),
+        modes=("atlas",),
+        max_steps=6,
+    )
+    assert run_res["modes"]["atlas"]["error"] is None
+    assert len(final_tool_outputs) == 5
+    # Step 2 covered by Step 1 siblings cache.
+    assert "cached_from_step" in final_tool_outputs[1]
+    # Step 3 get_callees reuses Step 1 signatures via @1.
+    assert "(sig @1)" in final_tool_outputs[2]
+    # Step 5 overlapping read_file slices off lines 1-5 and starts at L6.
+    assert "app/routers/auth.py L6-" in final_tool_outputs[4]
+
+    # 8. Groq pseudo-tool 'JSON' rejection when tools are still active recovers cleanly without tools.
+    from eval.models import GroqModelClient
+
+    pseudo_payloads: list[dict] = []
+
+    def pseudo_json_groq(url: str, headers: dict, payload: dict) -> dict:
+        pseudo_payloads.append(payload)
+        if len(pseudo_payloads) == 1:
+            raise RuntimeError(
+                'HTTP 400 from https://api.groq.com/openai/v1/chat/completions: '
+                '{"error":{"message":"attempted to call tool \'JSON\' which was not in request.tools",'
+                '"code":"tool_use_failed","failed_generation":"{\\"name\\": \\"JSON\\", \\"arguments\\": {\\"symbols\\": []}}"}}'
+            )
+        return {
+            "choices": [{"message": {"content": '{"symbols":[],"call_chain":[],"signatures":{},"files":[],"explanation":"ok"}'}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 110, "completion_tokens": 20},
+        }
+
+    p_client = GroqModelClient("openai/gpt-oss-20b", api_key="test-key", transport=pseudo_json_groq)
+    p_resp = p_client.generate(
+        system_prompt="sys",
+        messages=[{"role": "user", "content": "q"}],
+        tools=[{"name": "search_signatures", "description": "search", "inputSchema": {"type": "object", "properties": {}}}],
+    )
+    assert '"symbols":[]' in p_resp.text
+    assert "tools" not in pseudo_payloads[1]
+    assert pseudo_payloads[1].get("response_format") == {"type": "json_object"}
+
+    # 9. Scoped read_codemap returns only files matching scope, and scoped search_signatures filters out-of-scope noise.
+    (repo / "frontend").mkdir(parents=True, exist_ok=True)
+    (repo / "frontend" / "client.py").write_text("def login_user() -> None:\n    pass\n", encoding="utf-8")
+    assert run_atlas("build", cwd=repo).returncode == 0
+    with AtlasWorkspaceTools(repo, scope="app/routers", compact_schemas=True, include_file_siblings=True) as scoped_tools:
+        scoped_cm = scoped_tools.read_codemap()
+        assert "app/routers/auth.py" in scoped_cm["content"]
+        assert "frontend/client.py" not in scoped_cm["content"]
+        scoped_search = scoped_tools.search_signatures("login_user")
+        assert all(m["path"].startswith("app/routers") for m in scoped_search["matches"])
+
+
+def test_provider_token_accounting_and_run_isolation_regression(tmp_path: Path) -> None:
+    from eval.models import AnthropicModelClient, GeminiModelClient, GroqModelClient
+    from eval.runner import run_live_comparison
+
+    # 1. Gemini extracts thoughtsTokenCount, cachedContentTokenCount, toolUsePromptTokenCount, and totalTokenCount.
+    def fake_gemini_usage(url: str, headers: dict, payload: dict) -> dict:
+        return {
+            "candidates": [{"content": {"parts": [{"text": '{"symbols":[],"call_chain":[],"signatures":{},"files":[],"explanation":"ok"}'}]}, "finishReason": "STOP"}],
+            "usageMetadata": {
+                "promptTokenCount": 1000,
+                "cachedContentTokenCount": 400,
+                "candidatesTokenCount": 80,
+                "thoughtsTokenCount": 250,
+                "toolUsePromptTokenCount": 50,
+                "totalTokenCount": 1380,
+            },
+        }
+
+    gem = GeminiModelClient("gemini-4-hydrogen", api_key="test-gem", transport=fake_gemini_usage)
+    gem_resp = gem.generate(system_prompt="sys", messages=[{"role": "user", "content": "q"}], tools=[])
+    assert gem_resp.input_tokens == 1050
+    assert gem_resp.output_tokens == 80
+    assert gem_resp.reasoning_tokens == 250
+    assert gem_resp.cached_tokens == 400
+    assert gem_resp.tool_input_tokens == 50
+    assert gem_resp.total_tokens == 1380
+    assert gem_resp.api_requests == 1
+    assert gem_resp.usage_source == "actual"
+
+    # 2. Anthropic sums uncached + cache_creation + cache_read into input_tokens and tracks cached_tokens.
+    def fake_anthropic_cache(url: str, headers: dict, payload: dict) -> dict:
+        return {
+            "content": [{"type": "text", "text": '{"symbols":[]}'}],
+            "usage": {
+                "input_tokens": 120,
+                "cache_creation_input_tokens": 300,
+                "cache_read_input_tokens": 500,
+                "output_tokens": 40,
+            },
+            "stop_reason": "end_turn",
+        }
+
+    ant = AnthropicModelClient("claude-sonnet-4-20250514", api_key="test-ant", transport=fake_anthropic_cache)
+    ant_resp = ant.generate(system_prompt="sys", messages=[{"role": "user", "content": "q"}], tools=[])
+    assert ant_resp.input_tokens == 920
+    assert ant_resp.cached_tokens == 500
+    assert ant_resp.output_tokens == 40
+    assert ant_resp.total_tokens == 960
+    assert ant_resp.usage_source == "actual"
+
+    # 3. Missing usage metadata falls back to estimated usage and marks usage_source="estimated".
+    gem_no_usage = GeminiModelClient(
+        "gemini-4-hydrogen",
+        api_key="test-gem",
+        transport=lambda u, h, p: {"candidates": [{"content": {"parts": [{"text": "ok"}]}, "finishReason": "STOP"}]},
+    )
+    est_resp = gem_no_usage.generate(system_prompt="sys", messages=[{"role": "user", "content": "hello"}], tools=[])
+    assert est_resp.usage_source == "estimated"
+    assert est_resp.input_tokens > 0
+    assert est_resp.output_tokens > 0
+
+    # 4. Groq retry counts api_requests=2 without double-counting tokens.
+    retry_attempts = 0
+
+    def fake_groq_retry(url: str, headers: dict, payload: dict) -> dict:
+        nonlocal retry_attempts
+        retry_attempts += 1
+        if retry_attempts == 1:
+            raise RuntimeError('HTTP 400: {"error":{"code":"tool_use_failed","message":"Tool choice is none"}}')
+        return {
+            "choices": [{"message": {"content": '{"symbols":[],"call_chain":[],"signatures":{},"files":[],"explanation":"ok"}'}, "finish_reason": "stop"}],
+            "usage": {
+                "prompt_tokens": 200,
+                "completion_tokens": 60,
+                "total_tokens": 260,
+                "completion_tokens_details": {"reasoning_tokens": 25},
+                "prompt_tokens_details": {"cached_tokens": 100},
+            },
+        }
+
+    groq = GroqModelClient("openai/gpt-oss-120b", api_key="gsk_test", transport=fake_groq_retry)
+    groq_resp = groq.generate(system_prompt="sys", messages=[{"role": "user", "content": "q"}], tools=[])
+    assert groq_resp.api_requests == 2
+    assert groq_resp.total_tokens == 260
+    assert groq_resp.reasoning_tokens == 25
+    assert groq_resp.cached_tokens == 100
+
+    # 5. Regression scenarios 1-4 & 6: order independence, consecutive runs, model switch, sequential questions.
+    repo = _built_python_repo(tmp_path)
+    recorded_payloads: list[tuple[str, list[dict[str, Any]]]] = []
+
+    def make_recording_transport(provider_kind: str):
+        def _transport(url: str, headers: dict, payload: dict) -> dict:
+            if provider_kind == "gemini":
+                msgs = payload.get("contents", [])
+                recorded_payloads.append(("gemini", msgs))
+                has_fn = any(isinstance(p, dict) and "functionResponse" in p for m in msgs for p in m.get("parts", []))
+                has_atlas = any(
+                    d.get("name") == "list_entries"
+                    for t in payload.get("tools", [])
+                    for d in t.get("functionDeclarations", [])
+                )
+                if not has_fn:
+                    call_name = "list_entries" if has_atlas else "list_files"
+                    return {
+                        "candidates": [{"content": {"parts": [{"functionCall": {"name": call_name, "args": {}}}]}, "finishReason": "STOP"}],
+                        "usageMetadata": {
+                            "promptTokenCount": 500 if has_atlas else 450,
+                            "candidatesTokenCount": 20,
+                            "thoughtsTokenCount": 100,
+                            "cachedContentTokenCount": 50,
+                            "totalTokenCount": 620 if has_atlas else 570,
+                        },
+                    }
+                return {
+                    "candidates": [{"content": {"parts": [{"text": '{"symbols":["symbol:app.py#run"],"call_chain":[],"signatures":{},"files":["app.py"],"explanation":"ok"}'}]}, "finishReason": "STOP"}],
+                    "usageMetadata": {
+                        "promptTokenCount": 700 if has_atlas else 650,
+                        "candidatesTokenCount": 30,
+                        "thoughtsTokenCount": 120,
+                        "cachedContentTokenCount": 80,
+                        "totalTokenCount": 850 if has_atlas else 800,
+                    },
+                }
+            msgs = payload.get("messages", [])
+            recorded_payloads.append(("groq", msgs))
+            has_tool = any(m.get("role") == "tool" for m in msgs)
+            has_atlas = any(
+                (t.get("function") or {}).get("name") == "list_entries"
+                for t in payload.get("tools", [])
+            )
+            if not has_tool:
+                call_name = "list_entries" if has_atlas else "list_files"
+                return {
+                    "choices": [{"message": {"content": None, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": call_name, "arguments": "{}"}}]}, "finish_reason": "tool_calls"}],
+                    "usage": {
+                        "prompt_tokens": 300 if has_atlas else 280,
+                        "completion_tokens": 40,
+                        "total_tokens": 340 if has_atlas else 320,
+                        "completion_tokens_details": {"reasoning_tokens": 15},
+                        "prompt_tokens_details": {"cached_tokens": 0},
+                    },
+                }
+            return {
+                "choices": [{"message": {"content": '{"symbols":["symbol:app.py#run"],"call_chain":[],"signatures":{},"files":["app.py"],"explanation":"ok"}'}, "finish_reason": "stop"}],
+                "usage": {
+                    "prompt_tokens": 420 if has_atlas else 400,
+                    "completion_tokens": 50,
+                    "total_tokens": 470 if has_atlas else 450,
+                    "completion_tokens_details": {"reasoning_tokens": 20},
+                    "prompt_tokens_details": {"cached_tokens": 100},
+                },
+            }
+        return _transport
+
+    gem_client = GeminiModelClient("gemini-4-hydrogen", api_key="test-gem", transport=make_recording_transport("gemini"))
+    groq_client = GroqModelClient("openai/gpt-oss-120b", api_key="gsk_test", transport=make_recording_transport("groq"))
+
+    # Scenario 1 & 2: Atlas then Grep vs Grep then Atlas
+    run_ag = run_live_comparison(repo, question="Question One: find run", model_client=gem_client, modes=("atlas", "grep_only"), max_steps=4)
+    run_ga = run_live_comparison(repo, question="Question One: find run", model_client=gem_client, modes=("grep_only", "atlas"), max_steps=4)
+    assert run_ag["isolated_context"] is True
+    assert run_ag["usage_source"] == "actual"
+    assert run_ag["modes"]["atlas"]["total_tokens"] == run_ga["modes"]["atlas"]["total_tokens"] == 1470
+    assert run_ag["modes"]["grep_only"]["total_tokens"] == run_ga["modes"]["grep_only"]["total_tokens"] == 1370
+    assert run_ag["modes"]["atlas"]["reasoning_tokens"] == 220
+    assert run_ag["modes"]["atlas"]["cached_tokens"] == 130
+    assert run_ag["deltas"]["total_tokens"] == 100
+    assert run_ag["deltas"]["total_tokens_pct"] == pytest.approx(7.3)
+    assert run_ag["modes"]["atlas"]["run_id"] != run_ga["modes"]["atlas"]["run_id"]
+
+    # Scenario 3 & 4 & 6: Run twice consecutively, switch to GPT-OSS-120B, run second question.
+    recorded_payloads.clear()
+    run_q1 = run_live_comparison(repo, question="Question Alpha", model_client=groq_client, modes=("atlas", "grep_only"), max_steps=4)
+    run_q2 = run_live_comparison(repo, question="Question Beta", model_client=groq_client, modes=("atlas", "grep_only"), max_steps=4)
+    assert run_q1["modes"]["atlas"]["total_tokens"] == run_q2["modes"]["atlas"]["total_tokens"] == 810
+    assert run_q1["modes"]["grep_only"]["total_tokens"] == run_q2["modes"]["grep_only"]["total_tokens"] == 770
+    # Verify Question Beta API payloads contain ONLY Question Beta (never Question Alpha).
+    q2_payloads = recorded_payloads[4:]
+    assert len(q2_payloads) == 4
+    for _, msgs in q2_payloads:
+        serialized = json.dumps(msgs)
+        assert "Question Alpha" not in serialized
+        assert "Question Beta" in serialized
+        assert "Question One" not in serialized
+
+
+def test_groq_output_parse_failed_and_incomplete_response_recovery(tmp_path: Path) -> None:
+    from eval.models import GeminiModelClient, GroqModelClient, ModelResponse, ScriptedModelClient, ToolCall
+    from eval.runner import run_live_comparison
+
+    repo = _built_python_repo(tmp_path)
+
+    # 1. Groq output_parse_failed with tools active + response_format fallback preserves tool history and bounds retries.
+    seen_payloads: list[dict[str, Any]] = []
+    call_counter = 0
+
+    def groq_parse_recovery_transport(url: str, headers: dict, payload: dict) -> dict:
+        nonlocal call_counter
+        call_counter += 1
+        seen_payloads.append(payload)
+        # Step 1: initial tool lookup succeeds.
+        if call_counter == 1:
+            return {
+                "choices": [{
+                    "message": {
+                        "content": None,
+                        "tool_calls": [
+                            {"id": "tc1", "type": "function", "function": {"name": "search_signatures", "arguments": '{"path":"util.py"}'}}
+                        ],
+                    },
+                    "finish_reason": "tool_calls",
+                }],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+            }
+        # Step 2, attempt 1: Groq Harmony parser fails with output_parse_failed mid-loop.
+        if call_counter == 2:
+            raise RuntimeError(
+                'HTTP 400 from https://api.groq.com/openai/v1/chat/completions: '
+                '{"error":{"message":"Parsing failed. The model generated output that could not be parsed.","type":"invalid_request_error","code":"output_parse_failed"}}'
+            )
+        # Step 2, attempt 2: retry preserves prior tool results and invokes second tool call (multi-file dependency).
+        if call_counter == 3:
+            assert any(m.get("role") == "tool" and "helper" in str(m.get("content")) for m in payload["messages"])
+            return {
+                "choices": [{
+                    "message": {
+                        "content": None,
+                        "tool_calls": [
+                            {"id": "tc2", "type": "function", "function": {"name": "get_callers", "arguments": '{"symbol":"symbol:util.py#helper","depth":1}'}}
+                        ],
+                    },
+                    "finish_reason": "tool_calls",
+                }],
+                "usage": {"prompt_tokens": 140, "completion_tokens": 25, "total_tokens": 165},
+            }
+        # Step 3, attempt 1 (final step or synthesis): output_parse_failed when tools=[] -> retries with json_object.
+        if call_counter == 4:
+            raise RuntimeError(
+                'HTTP 400 from https://api.groq.com/openai/v1/chat/completions: '
+                '{"error":{"message":"Parsing failed. The model generated output that could not be parsed.","type":"invalid_request_error","code":"output_parse_failed"}}'
+            )
+        # Step 3, attempt 2 (with json_object): json_validate_failed -> attempt 3 drops response_format.
+        if call_counter == 5:
+            assert payload.get("response_format") == {"type": "json_object"}
+            raise RuntimeError(
+                'HTTP 400 from https://api.groq.com/openai/v1/chat/completions: '
+                '{"error":{"message":"Parsing failed.","type":"invalid_request_error","code":"output_parse_failed"}}'
+            )
+        # Step 3, attempt 3: response_format removed, all retrieved tool evidence preserved.
+        assert "response_format" not in payload
+        assert "tools" not in payload
+        flat_text = json.dumps(payload["messages"])
+        assert "util.py" in flat_text and "helper" in flat_text
+        return {
+            "choices": [{
+                "message": {
+                    "content": json.dumps({
+                        "symbols": ["symbol:util.py#helper", "symbol:app.py#add"],
+                        "call_chain": ["symbol:app.py#add", "symbol:util.py#helper"],
+                        "signatures": {"symbol:util.py#helper": "def helper(value: int) -> int"},
+                        "files": ["util.py", "app.py"],
+                        "explanation": "Resolved helper and add; build_case_assessment does not exist in this repo (unresolved).",
+                    })
+                },
+                "finish_reason": "stop",
+            }],
+            "usage": {"prompt_tokens": 200, "completion_tokens": 55, "total_tokens": 255},
+        }
+
+    groq_client = GroqModelClient("openai/gpt-oss-120b", api_key="gsk_test", transport=groq_parse_recovery_transport)
+    res = run_live_comparison(
+        repo,
+        question="Return signatures of helper, add callers, and build_case_assessment.",
+        model_client=groq_client,
+        modes=("atlas",),
+        max_steps=3,
+    )
+    atlas_res = res["modes"]["atlas"]
+    assert atlas_res["error"] is None
+    assert atlas_res["parsed"] is not None
+    assert "symbol:util.py#helper" in atlas_res["parsed"]["signatures"]
+    assert "build_case_assessment" in atlas_res["parsed"]["explanation"]
+    assert atlas_res["api_requests"] == 6  # step1(1) + step2(2) + step3(3)
+    # Verify exact non-double-counted tokens: 120 + 165 + 255 = 540
+    assert atlas_res["total_tokens"] == 540
+    assert atlas_res["tool_calls_count"] == 2
+
+    # 2. Bounded retries: persistent output_parse_failed stops after max 3 attempts with clear error.
+    infinite_fail_calls = 0
+
+    def always_parse_fail(url: str, headers: dict, payload: dict) -> dict:
+        nonlocal infinite_fail_calls
+        infinite_fail_calls += 1
+        raise RuntimeError(
+            'HTTP 400 from https://api.groq.com/openai/v1/chat/completions: '
+            '{"error":{"message":"Parsing failed. The model generated output that could not be parsed.","type":"invalid_request_error","code":"output_parse_failed"}}'
+        )
+
+    bounded_client = GroqModelClient("openai/gpt-oss-120b", api_key="gsk_test", transport=always_parse_fail)
+    with pytest.raises(RuntimeError, match="3 attempt\\(s\\).*output_parse_failed"):
+        bounded_client.generate(system_prompt="sys", messages=[{"role": "user", "content": "q"}], tools=[])
+    assert infinite_fail_calls == 3
+
+    # 3. Intermediate natural-language reasoning mid-loop is rejected and triggers tool/JSON recovery without discarding state.
+    loop_step = 0
+
+    def reasoning_then_tool_then_json(*, messages: list[dict], tools: list[dict], **_) -> ModelResponse:
+        nonlocal loop_step
+        loop_step += 1
+        if loop_step == 1:
+            # Emits intermediate prose instead of calling tools or emitting valid JSON.
+            return ModelResponse(
+                text="Let me check helper first and then look for build_case_assessment...",
+                tool_calls=[],
+                input_tokens=40,
+                output_tokens=15,
+            )
+        if loop_step == 2:
+            assert any("intermediate or invalid output" in str(m.get("content", "")) for m in messages)
+            return ModelResponse(
+                tool_calls=[ToolCall(id="r1", name="resolve_symbol", arguments={"query": "symbol:util.py#helper"})],
+                input_tokens=60,
+                output_tokens=12,
+            )
+        if loop_step == 3:
+            # Check nonexistent symbol returns not-found without inventing signature.
+            return ModelResponse(
+                tool_calls=[ToolCall(id="r2", name="resolve_symbol", arguments={"query": "build_case_assessment"})],
+                input_tokens=80,
+                output_tokens=12,
+            )
+        assert any("not_found" in str(m.get("content", "")) or '"found":false' in str(m.get("content", "")) or "not" in str(m.get("content", "")) for m in messages if m["role"] == "tool")
+        return ModelResponse(
+            text=json.dumps({
+                "symbols": ["symbol:util.py#helper"],
+                "call_chain": [],
+                "signatures": {"symbol:util.py#helper": "def helper(value: int) -> int"},
+                "files": ["util.py"],
+                "explanation": "Resolved helper; build_case_assessment was not found in the repository (unresolved).",
+            }),
+            input_tokens=100,
+            output_tokens=30,
+        )
+
+    recovery_res = run_live_comparison(
+        repo,
+        question="Find helper and build_case_assessment",
+        model_client=ScriptedModelClient(handler=reasoning_then_tool_then_json, model_id="openai/gpt-oss-120b"),
+        modes=("atlas",),
+        max_steps=5,
+    )
+    assert recovery_res["modes"]["atlas"]["error"] is None
+    assert recovery_res["modes"]["atlas"]["parsed"]["signatures"] == {
+        "symbol:util.py#helper": "def helper(value: int) -> int"
+    }
+
+    # 4. Schema validation is NEVER weakened: missing required fields or truncated JSON at max_steps fails cleanly.
+    bad_final_res = run_live_comparison(
+        repo,
+        question="Find helper",
+        model_client=ScriptedModelClient(
+            [ModelResponse(text='{"symbols":["symbol:util.py#helper"]}', stop_reason="length", input_tokens=20, output_tokens=10)],
+            model_id="openai/gpt-oss-120b",
+        ),
+        modes=("atlas",),
+        max_steps=1,
+    )
+    assert bad_final_res["modes"]["atlas"]["parsed"] is None
+    assert bad_final_res["modes"]["atlas"]["error"] is not None
+    assert "Missing required JSON fields" in bad_final_res["modes"]["atlas"]["error"]
+
+    # 5. Gemini provider continues working cleanly alongside Groq fixes.
+    gem_ok = GeminiModelClient(
+        "gemini-4-hydrogen",
+        api_key="gem-key",
+        transport=lambda u, h, p: {
+            "candidates": [{"content": {"parts": [{"text": json.dumps({"symbols": ["symbol:util.py#helper"], "call_chain": [], "signatures": {"symbol:util.py#helper": "def helper(value: int) -> int"}, "files": ["util.py"], "explanation": "ok"})}]}, "finishReason": "STOP"}],
+            "usageMetadata": {"promptTokenCount": 50, "candidatesTokenCount": 20, "thoughtsTokenCount": 10, "totalTokenCount": 80},
+        },
+    )
+    gem_res = run_live_comparison(repo, question="Find helper", model_client=gem_ok, modes=("atlas",), max_steps=3)
+    assert gem_res["modes"]["atlas"]["error"] is None
+    assert gem_res["modes"]["atlas"]["total_tokens"] == 80
+
+
+
+
+
 
 
 
