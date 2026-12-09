@@ -44,6 +44,33 @@ class ModelResponse:
     raw: dict[str, Any] | None = None
     reasoning_tokens: int = 0
     cached_tokens: int = 0
+    total_tokens: int | None = None
+    tool_input_tokens: int = 0
+    api_requests: int = 1
+    usage_source: str = "actual"
+
+
+def _estimate_tokens_from_text(text: str) -> int:
+    """Fallback ~4 chars/token estimate used ONLY when provider usage metadata is missing."""
+
+    if not text:
+        return 0
+    return max(1, (len(text) + 3) // 4)
+
+
+def _estimate_response_tokens(text: str, tool_calls: Sequence[ToolCall]) -> int:
+    parts: list[str] = []
+    if text:
+        parts.append(text)
+    if tool_calls:
+        parts.append(
+            json.dumps(
+                [{"name": tc.name, "arguments": tc.arguments} for tc in tool_calls],
+                separators=(",", ":"),
+                ensure_ascii=False,
+            )
+        )
+    return _estimate_tokens_from_text("\n".join(parts))
 
 
 @runtime_checkable
@@ -320,14 +347,56 @@ class AnthropicModelClient(_HttpModelClient):
                         arguments=raw_input if isinstance(raw_input, dict) else {},
                     )
                 )
-        usage = data.get("usage") or {}
+        usage = data.get("usage")
+        joined_text = "\n".join(t for t in texts if t)
+        if isinstance(usage, dict) and any(
+            k in usage
+            for k in (
+                "input_tokens",
+                "output_tokens",
+                "cache_creation_input_tokens",
+                "cache_read_input_tokens",
+            )
+        ):
+            base_in = int(usage.get("input_tokens") or 0)
+            cache_create = int(usage.get("cache_creation_input_tokens") or 0)
+            cache_read = int(usage.get("cache_read_input_tokens") or 0)
+            in_tok = base_in + cache_create + cache_read
+            out_tok = int(usage.get("output_tokens") or 0)
+            c_tok = cache_read
+            total_tok = in_tok + out_tok
+            usage_source = "actual"
+        else:
+            in_tok = _estimate_tokens_from_text(
+                json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+            )
+            out_tok = _estimate_response_tokens(joined_text, tool_calls)
+            c_tok = 0
+            total_tok = in_tok + out_tok
+            usage_source = "estimated"
         return ModelResponse(
-            text="\n".join(t for t in texts if t),
+            text=joined_text,
             tool_calls=tool_calls,
-            input_tokens=int(usage.get("input_tokens", 0)),
-            output_tokens=int(usage.get("output_tokens", 0)),
+            input_tokens=in_tok,
+            output_tokens=out_tok,
             stop_reason=str(data.get("stop_reason", "")),
             raw=data,
+            cached_tokens=c_tok,
+            total_tokens=total_tok,
+            api_requests=1,
+            usage_source=usage_source,
+        )
+
+    def fresh_instance(self) -> AnthropicModelClient:
+        """Return a new isolated client instance with identical configuration."""
+
+        return AnthropicModelClient(
+            self.model_id,
+            api_key=self._api_key,
+            base_url=self.base_url,
+            anthropic_version=self._anthropic_version,
+            timeout=self.timeout,
+            transport=self._transport,
         )
 
 
@@ -347,6 +416,7 @@ class OpenAIModelClient(_HttpModelClient):
         timeout: float = 120.0,
         transport: JsonTransport | None = None,
     ) -> None:
+        self._env_var = env_var
         super().__init__(
             model_id,
             api_key=api_key,
@@ -371,8 +441,12 @@ class OpenAIModelClient(_HttpModelClient):
                 if role == "user":
                     formatted.append({"role": "user", "content": str(msg.get("content", ""))})
                 elif role == "assistant":
-                    entry: dict[str, Any] = {"role": "assistant", "content": msg.get("content") or ""}
                     tcs = msg.get("tool_calls") or []
+                    content = msg.get("content")
+                    entry: dict[str, Any] = {
+                        "role": "assistant",
+                        "content": str(content) if content else (None if tcs else ""),
+                    }
                     if tcs:
                         entry["tool_calls"] = [
                             {
@@ -481,39 +555,103 @@ class OpenAIModelClient(_HttpModelClient):
             "Content-Type": "application/json",
             "User-Agent": "atlas-eval/0.1",
         }
-        try:
-            data = self._send(self.base_url, headers, payload)
-        except RuntimeError as exc:
-            msg = str(exc)
-            if "tool_use_failed" in msg or "Tool choice is none" in msg:
-                retry_messages = list(payload["messages"])
-                if not tools:
-                    retry_payload = {
+        api_requests = 0
+        max_attempts = 3
+        attempt_payload = payload
+        effective_payload = payload
+        data: dict[str, Any] | None = None
+        last_error: RuntimeError | None = None
+        used_no_tools_fallback = False
+
+        for attempt in range(1, max_attempts + 1):
+            api_requests += 1
+            effective_payload = attempt_payload
+            try:
+                data = self._send(self.base_url, headers, attempt_payload)
+                break
+            except RuntimeError as exc:
+                last_error = exc
+                msg = str(exc)
+                is_tool_err = "tool_use_failed" in msg or "Tool choice is none" in msg
+                is_parse_err = any(
+                    tok in msg
+                    for tok in (
+                        "output_parse_failed",
+                        "json_validate_failed",
+                        "Parsing failed",
+                        "could not be parsed",
+                    )
+                )
+                if not (is_tool_err or is_parse_err) or attempt >= max_attempts:
+                    raise RuntimeError(
+                        f"{self.provider_name} request failed after {api_requests} attempt(s) "
+                        f"for model {self.model_id}: {msg}"
+                    ) from exc
+
+                pseudo_json_call = (
+                    "which was not in request.tools" in msg
+                    and any(
+                        tok in msg
+                        for tok in (
+                            '\\"name\\": \\"JSON\\"',
+                            '"name": "JSON"',
+                            '\\"symbols\\"',
+                            '"symbols"',
+                        )
+                    )
+                )
+
+                if not tools or pseudo_json_call or (
+                    is_parse_err and has_tool_history and attempt >= 2 and not used_no_tools_fallback
+                ):
+                    used_no_tools_fallback = True
+                    retry_system = (
+                        "Tools are disabled for this final response. Do NOT call any tool, emit channel/tool tags, or output 'name'/'arguments'. "
+                        "Using ONLY the retrieved tool results, return ONLY a single valid JSON object with keys `symbols`, `call_chain`, `signatures`, `files`, `explanation`. "
+                        "If any requested symbol was not found, report it as unresolved in `explanation` and NEVER invent signatures."
+                    )
+                    retry_prompt = (
+                        "TOOLS ARE DISABLED. Do NOT output any tool call or intermediate prose. "
+                        "Return ONLY a valid JSON object with keys: symbols (array), call_chain (array, [] if none), "
+                        "signatures (object, {} if none), files (array), explanation (string)."
+                    )
+                    attempt_payload = {
                         **payload,
                         "messages": self._format_messages(
-                            system_prompt,
+                            retry_system,
                             [
                                 *messages,
-                                {
-                                    "role": "user",
-                                    "content": "Do NOT call any tools. Return ONLY the final JSON object as plain text.",
-                                },
+                                {"role": "user", "content": retry_prompt},
                             ],
                             flatten_tools=True,
                         ),
                     }
-                    retry_payload.pop("tools", None)
+                    attempt_payload.pop("tools", None)
+                    # First final-JSON fallback uses json_object; if server-side JSON/output parsing
+                    # still fails on the next attempt, retry without response_format and validate locally.
+                    if is_parse_err and "response_format" in effective_payload:
+                        attempt_payload.pop("response_format", None)
+                    else:
+                        attempt_payload["response_format"] = {"type": "json_object"}
                 else:
-                    retry_messages.append(
-                        {
-                            "role": "user",
-                            "content": "Previous tool call was rejected. Either call a valid tool with valid JSON arguments or return the final JSON answer.",
-                        }
-                    )
-                    retry_payload = {**payload, "messages": retry_messages}
-                data = self._send(self.base_url, headers, retry_payload)
-            else:
-                raise
+                    retry_messages = list(attempt_payload["messages"])
+                    if is_parse_err:
+                        hint = (
+                            "Previous generation could not be parsed. Do NOT mix natural-language reasoning with tool calls or partial JSON. "
+                            "Either invoke a valid tool with valid JSON arguments to look up missing symbols, "
+                            "or if all lookups are complete (or a symbol does not exist), return ONLY the final JSON object with keys `symbols`, `call_chain`, `signatures`, `files`, `explanation` (never invent missing signatures)."
+                        )
+                    else:
+                        hint = (
+                            "Previous tool call was rejected. Either call a valid tool with valid JSON arguments "
+                            "or return ONLY the final JSON answer."
+                        )
+                    retry_messages.append({"role": "user", "content": hint})
+                    attempt_payload = {**attempt_payload, "messages": retry_messages}
+
+        if data is None:
+            assert last_error is not None
+            raise last_error
         choice = (data.get("choices") or [{}])[0]
         message = choice.get("message") or {}
         tool_calls: list[ToolCall] = []
@@ -532,23 +670,57 @@ class OpenAIModelClient(_HttpModelClient):
                 )
             )
         usage = data.get("usage")
-        if not isinstance(usage, dict):
-            usage = {}
-        completion_details = usage.get("completion_tokens_details")
-        if not isinstance(completion_details, dict):
-            completion_details = {}
-        prompt_details = usage.get("prompt_tokens_details")
-        if not isinstance(prompt_details, dict):
-            prompt_details = {}
+        text_out = str(message.get("content") or "")
+        if isinstance(usage, dict) and any(
+            k in usage for k in ("prompt_tokens", "completion_tokens", "total_tokens")
+        ):
+            completion_details = usage.get("completion_tokens_details")
+            if not isinstance(completion_details, dict):
+                completion_details = {}
+            prompt_details = usage.get("prompt_tokens_details")
+            if not isinstance(prompt_details, dict):
+                prompt_details = {}
+            in_tok = int(usage.get("prompt_tokens") or 0)
+            out_tok = int(usage.get("completion_tokens") or 0)
+            r_tok = int(completion_details.get("reasoning_tokens") or 0)
+            c_tok = int(prompt_details.get("cached_tokens") or 0)
+            raw_total = usage.get("total_tokens")
+            total_tok = int(raw_total) if raw_total is not None else (in_tok + out_tok)
+            usage_source = "actual"
+        else:
+            in_tok = _estimate_tokens_from_text(
+                json.dumps(effective_payload, separators=(",", ":"), ensure_ascii=False)
+            )
+            out_tok = _estimate_response_tokens(text_out, tool_calls)
+            r_tok = 0
+            c_tok = 0
+            total_tok = in_tok + out_tok
+            usage_source = "estimated"
         return ModelResponse(
-            text=str(message.get("content") or ""),
+            text=text_out,
             tool_calls=tool_calls,
-            input_tokens=int(usage.get("prompt_tokens") or 0),
-            output_tokens=int(usage.get("completion_tokens") or 0),
+            input_tokens=in_tok,
+            output_tokens=out_tok,
             stop_reason=str(choice.get("finish_reason") or ""),
             raw=data,
-            reasoning_tokens=int(completion_details.get("reasoning_tokens") or 0),
-            cached_tokens=int(prompt_details.get("cached_tokens") or 0),
+            reasoning_tokens=r_tok,
+            cached_tokens=c_tok,
+            total_tokens=total_tok,
+            api_requests=api_requests,
+            usage_source=usage_source,
+        )
+
+    def fresh_instance(self) -> OpenAIModelClient:
+        """Return a new isolated client instance with identical configuration."""
+
+        return OpenAIModelClient(
+            self.model_id,
+            api_key=self._api_key,
+            base_url=self.base_url,
+            env_var=self._env_var,
+            provider_name=self.provider_name,
+            timeout=self.timeout,
+            transport=self._transport,
         )
 
 
@@ -574,6 +746,17 @@ class GroqModelClient(OpenAIModelClient):
             provider_name="groq",
             timeout=timeout,
             transport=transport,
+        )
+
+    def fresh_instance(self) -> GroqModelClient:
+        """Return a new isolated client instance with identical configuration."""
+
+        return GroqModelClient(
+            self.model_id,
+            api_key=self._api_key,
+            base_url=self.base_url,
+            timeout=self.timeout,
+            transport=self._transport,
         )
 
 
@@ -735,15 +918,66 @@ class GeminiModelClient(_HttpModelClient):
                     )
                 )
         usage = data.get("usageMetadata")
-        if not isinstance(usage, dict):
-            usage = {}
+        joined_text = "\n".join(t for t in texts if t)
+        if isinstance(usage, dict) and any(
+            k in usage
+            for k in (
+                "promptTokenCount",
+                "candidatesTokenCount",
+                "totalTokenCount",
+                "thoughtsTokenCount",
+                "cachedContentTokenCount",
+                "toolUsePromptTokenCount",
+            )
+        ):
+            prompt_tok = int(usage.get("promptTokenCount") or 0)
+            tool_use_tok = int(usage.get("toolUsePromptTokenCount") or 0)
+            cand_tok = int(usage.get("candidatesTokenCount") or 0)
+            thoughts_tok = int(usage.get("thoughtsTokenCount") or 0)
+            cached_tok = int(usage.get("cachedContentTokenCount") or 0)
+            in_tok = prompt_tok + tool_use_tok
+            out_tok = cand_tok
+            raw_total = usage.get("totalTokenCount")
+            total_tok = (
+                int(raw_total)
+                if raw_total is not None
+                else (in_tok + out_tok + thoughts_tok)
+            )
+            usage_source = "actual"
+        else:
+            in_tok = _estimate_tokens_from_text(
+                json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+            )
+            out_tok = _estimate_response_tokens(joined_text, tool_calls)
+            thoughts_tok = 0
+            cached_tok = 0
+            tool_use_tok = 0
+            total_tok = in_tok + out_tok
+            usage_source = "estimated"
         return ModelResponse(
-            text="\n".join(t for t in texts if t),
+            text=joined_text,
             tool_calls=tool_calls,
-            input_tokens=int(usage.get("promptTokenCount") or 0),
-            output_tokens=int(usage.get("candidatesTokenCount") or 0),
+            input_tokens=in_tok,
+            output_tokens=out_tok,
             stop_reason=str(candidate.get("finishReason") or ""),
             raw=data,
+            reasoning_tokens=thoughts_tok,
+            cached_tokens=cached_tok,
+            total_tokens=total_tok,
+            tool_input_tokens=tool_use_tok,
+            api_requests=1,
+            usage_source=usage_source,
+        )
+
+    def fresh_instance(self) -> GeminiModelClient:
+        """Return a new isolated client instance with identical configuration."""
+
+        return GeminiModelClient(
+            self.model_id,
+            api_key=self._api_key,
+            base_url=self.base_url,
+            timeout=self.timeout,
+            transport=self._transport,
         )
 
 
