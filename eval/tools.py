@@ -241,7 +241,7 @@ class AtlasWorkspaceTools(_BaseWorkspaceTools):
     _compact_tool_schemas: tuple[dict[str, Any], ...] = (
         {
             "name": "read_codemap",
-            "description": "Read CODEMAP.md section/lines.",
+            "description": "Read CODEMAP.md.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -253,7 +253,7 @@ class AtlasWorkspaceTools(_BaseWorkspaceTools):
         },
         {
             "name": "list_entries",
-            "description": "List entries (cli/route/export).",
+            "description": "List cli/route/export entries.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -273,7 +273,7 @@ class AtlasWorkspaceTools(_BaseWorkspaceTools):
         },
         {
             "name": "get_callers",
-            "description": "Symbol callers (depth 1-3).",
+            "description": "Callers (depth 1-3).",
             "inputSchema": {
                 "type": "object",
                 "properties": {"symbol": {"type": "string"}, "depth": {"type": "integer"}},
@@ -282,7 +282,7 @@ class AtlasWorkspaceTools(_BaseWorkspaceTools):
         },
         {
             "name": "get_callees",
-            "description": "Symbol callees (depth 1-3).",
+            "description": "Callees (depth 1-3).",
             "inputSchema": {
                 "type": "object",
                 "properties": {"symbol": {"type": "string"}, "depth": {"type": "integer"}},
@@ -291,19 +291,19 @@ class AtlasWorkspaceTools(_BaseWorkspaceTools):
         },
         {
             "name": "search_signatures",
-            "description": "Find signatures by query (space/| terms) or path (no query=all).",
+            "description": "Search signatures by query ('a|b') or path.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string"},
                     "path": {"type": "string"},
-                    "mode": {"type": "string", "enum": ["substring", "prefix"]},
+                    "mode": {"type": "string"},
                 },
             },
         },
         {
             "name": "read_file",
-            "description": "Read file lines (narrow range; no .atlas/).",
+            "description": "Read file lines.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -330,6 +330,7 @@ class AtlasWorkspaceTools(_BaseWorkspaceTools):
         self._next_id = 1
         self._all_symbols_cache: list[dict[str, Any]] | None = None
         self._symbols_by_id_cache: dict[str, dict[str, Any]] | None = None
+        self._callees_cache: dict[str, list[str]] = {}
         self._compact_schemas = compact_schemas
         self._include_file_siblings = include_file_siblings
         self._scope: str | None = None
@@ -393,6 +394,7 @@ class AtlasWorkspaceTools(_BaseWorkspaceTools):
         self._proc = None
         self._all_symbols_cache = None
         self._symbols_by_id_cache = None
+        self._callees_cache.clear()
         stderr_file = self._stderr_file
         self._stderr_file = None
         if proc is not None:
@@ -493,6 +495,12 @@ class AtlasWorkspaceTools(_BaseWorkspaceTools):
             return False
         return path_value == self._scope or path_value.startswith(self._scope + "/")
 
+    def _filter_or_prioritize_scope(self, symbols: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not self._scope or not symbols:
+            return symbols
+        in_scope = [s for s in symbols if self._in_scope(s.get("path"))]
+        return in_scope if in_scope else symbols
+
     def _prioritize_scope(self, symbols: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not self._scope or len(symbols) <= 1:
             return symbols
@@ -514,6 +522,56 @@ class AtlasWorkspaceTools(_BaseWorkspaceTools):
         ]
 
     @staticmethod
+    def _symbol_haystack(sym: dict[str, Any]) -> str:
+        decs = sym.get("decorators") or ()
+        dec_text = " ".join(str(d) for d in decs) if isinstance(decs, (list, tuple)) else ""
+        return f"{sym.get('signature', '')} {sym.get('qualified_name', '')} {sym.get('path', '')} {dec_text}".lower()
+
+    def _callees_for_symbol(self, sym: dict[str, Any], *, max_items: int = 6) -> list[str]:
+        sid = sym.get("id")
+        if not isinstance(sid, str) or not sid:
+            return []
+        if sid in self._callees_cache:
+            return list(self._callees_cache[sid])
+        res = self._call_mcp_tool("get_callees", {"symbol": sid, "depth": 1})
+        nodes = res.get("nodes") if isinstance(res, dict) else None
+        if not isinstance(nodes, list):
+            self._callees_cache[sid] = []
+            return []
+        src_path = str(sym.get("path", ""))
+        calls: list[str] = []
+        for node in nodes:
+            if not isinstance(node, dict) or node.get("depth") != 1:
+                continue
+            nid = str(node.get("id", ""))
+            npath = str(node.get("path", ""))
+            nqname = str(node.get("qualified_name") or (nid.split("#", 1)[1] if "#" in nid else nid))
+            label = nqname if (npath == src_path or not npath) else f"{npath}#{nqname}"
+            if label and label not in calls:
+                calls.append(label)
+        if len(calls) > max_items:
+            calls = [*calls[:max_items], f"+{len(calls) - max_items} more"]
+        self._callees_cache[sid] = calls
+        return list(calls)
+
+    def _attach_calls(self, symbols: list[dict[str, Any]], *, max_symbols: int = 3) -> list[dict[str, Any]]:
+        if not self._include_file_siblings or not symbols or len(symbols) > max_symbols:
+            return symbols
+        enriched: list[dict[str, Any]] = []
+        for sym in symbols:
+            if not isinstance(sym, dict):
+                enriched.append(sym)
+                continue
+            calls = self._callees_for_symbol(sym)
+            if calls:
+                item = dict(sym)
+                item["calls"] = calls
+                enriched.append(item)
+            else:
+                enriched.append(sym)
+        return enriched
+
+    @staticmethod
     def _match_symbols(symbols: list[dict[str, Any]], query: str, mode: str) -> list[dict[str, Any]]:
         cleaned = query.strip()
         if not cleaned or cleaned == "*":
@@ -525,9 +583,10 @@ class AtlasWorkspaceTools(_BaseWorkspaceTools):
             q_low = cleaned.lower()
             return [s for s in symbols if str(s.get("signature", "")).lower().startswith(q_low)]
 
-        if "|" in cleaned:
-            or_terms = [t.strip() for t in cleaned.split("|") if t.strip()]
-            if or_terms:
+        if "|" in cleaned or ("," in cleaned and "(" not in cleaned):
+            sep = "|" if "|" in cleaned else ","
+            or_terms = [t.strip() for t in cleaned.split(sep) if t.strip()]
+            if len(or_terms) > 1 or (sep == "|" and or_terms):
                 matched_map: dict[str, tuple[int, dict[str, Any]]] = {}
                 for term in or_terms:
                     for sym in AtlasWorkspaceTools._match_symbols(symbols, term, mode):
@@ -549,18 +608,33 @@ class AtlasWorkspaceTools(_BaseWorkspaceTools):
                 return [item[1] for item in ranked]
 
         exact = [s for s in symbols if query in str(s.get("signature", ""))]
-        if exact:
-            return exact
-
         q_low = cleaned.lower()
-        ci_exact = [
+        ci_broad = [
             s
             for s in symbols
-            if q_low in str(s.get("signature", "")).lower()
-            or q_low in str(s.get("qualified_name", "")).lower()
+            if q_low in AtlasWorkspaceTools._symbol_haystack(s)
         ]
-        if ci_exact:
-            return ci_exact
+        # For plain keyword queries (no signature syntax like '(' or 'def '), merge broader
+        # case-insensitive/path/decorator matches after exact signature hits so keyword searches
+        # do not stop early on a single incidental parameter match.
+        is_sig_syntax = any(ch in cleaned for ch in ("(", ")", "->", ":")) or cleaned.startswith(("def ", "async def ", "class ", "function "))
+        if exact and is_sig_syntax:
+            return exact
+        if exact or ci_broad:
+            seen_ids: set[str] = set()
+            merged: list[dict[str, Any]] = []
+            for group in (
+                exact,
+                [s for s in ci_broad if q_low in str(s.get("qualified_name", "")).lower()],
+                [s for s in ci_broad if q_low in str(s.get("signature", "")).lower()],
+                ci_broad,
+            ):
+                for s in group:
+                    sid = str(s.get("id", ""))
+                    if sid not in seen_ids:
+                        seen_ids.add(sid)
+                        merged.append(s)
+            return merged
 
         tokens = [tok.lower() for tok in re.split(r"[\s|,;]+", cleaned) if tok]
         if len(tokens) <= 1:
@@ -569,17 +643,14 @@ class AtlasWorkspaceTools(_BaseWorkspaceTools):
         and_matches = [
             s
             for s in symbols
-            if all(
-                tok in f"{s.get('signature', '')} {s.get('qualified_name', '')}".lower()
-                for tok in tokens
-            )
+            if all(tok in AtlasWorkspaceTools._symbol_haystack(s) for tok in tokens)
         ]
         if and_matches:
             return and_matches
 
         scored: list[tuple[int, str, int, str, dict[str, Any]]] = []
         for s in symbols:
-            hay = f"{s.get('signature', '')} {s.get('qualified_name', '')}".lower()
+            hay = AtlasWorkspaceTools._symbol_haystack(s)
             hits = sum(1 for tok in tokens if tok in hay)
             if hits > 0:
                 scored.append(
@@ -647,10 +718,27 @@ class AtlasWorkspaceTools(_BaseWorkspaceTools):
                 payload["out_of_scope_omitted"] = total_unscoped - total
         return payload
 
+    @staticmethod
+    def _normalize_symbol_query(symbol_or_query: str) -> str:
+        text = symbol_or_query.strip()
+        if not text or text.startswith("symbol:") or "#" not in text:
+            return text
+        path_part, name_part = text.split("#", 1)
+        clean_path = path_part.replace("\\", "/").lstrip("./")
+        if clean_path and name_part:
+            return f"symbol:{clean_path}#{name_part}"
+        return text
+
     def resolve_symbol(self, query: str) -> dict[str, Any]:
         """Forward `resolve_symbol` to `atlas serve`, enriching ambiguous candidates or file paths."""
 
-        result = self._call_mcp_tool("resolve_symbol", {"query": query})
+        norm_query = self._normalize_symbol_query(query) if isinstance(query, str) else query
+        result = self._call_mcp_tool("resolve_symbol", {"query": norm_query})
+        if result.get("found") and isinstance(result.get("symbol"), dict):
+            if self._include_file_siblings:
+                enriched_sym = self._attach_calls([result["symbol"]], max_symbols=1)[0]
+                return dict(result, symbol=enriched_sym)
+            return result
         if not result.get("found"):
             if result.get("reason") == "ambiguous" and isinstance(result.get("candidates"), list):
                 by_id = self._symbols_by_id()
@@ -689,12 +777,14 @@ class AtlasWorkspaceTools(_BaseWorkspaceTools):
     def get_callers(self, symbol: str, depth: int = 1) -> dict[str, Any]:
         """Forward `get_callers` to `atlas serve`."""
 
-        return self._call_mcp_tool("get_callers", {"symbol": symbol, "depth": depth})
+        norm_sym = self._normalize_symbol_query(symbol) if isinstance(symbol, str) else symbol
+        return self._call_mcp_tool("get_callers", {"symbol": norm_sym, "depth": depth})
 
     def get_callees(self, symbol: str, depth: int = 1) -> dict[str, Any]:
         """Forward `get_callees` to `atlas serve`."""
 
-        return self._call_mcp_tool("get_callees", {"symbol": symbol, "depth": depth})
+        norm_sym = self._normalize_symbol_query(symbol) if isinstance(symbol, str) else symbol
+        return self._call_mcp_tool("get_callees", {"symbol": norm_sym, "depth": depth})
 
     def search_signatures(
         self,
@@ -715,17 +805,19 @@ class AtlasWorkspaceTools(_BaseWorkspaceTools):
             )
             scoped = self._filter_symbols_by_path(self._all_symbols(), rel_posix)
             matches = self._match_symbols(scoped, query, mode)
+            enriched_matches = self._attach_calls(matches, max_symbols=3)
             payload: dict[str, Any] = {
                 "query": query,
                 "mode": mode,
                 "path": rel_posix,
-                "count": len(matches),
-                "matches": matches,
+                "count": len(enriched_matches),
+                "matches": enriched_matches,
             }
             if not matches and 0 < len(scoped) <= 20:
-                payload["count"] = len(scoped)
-                payload["matches"] = scoped
-                payload["note"] = f"No query match; returning all {len(scoped)} symbols in {rel_posix}."
+                enriched_scoped = self._attach_calls(scoped, max_symbols=3)
+                payload["count"] = len(enriched_scoped)
+                payload["matches"] = enriched_scoped
+                payload["note"] = f"No query match; returning all {len(enriched_scoped)} symbols in {rel_posix}."
             elif (
                 self._include_file_siblings
                 and query.strip()
@@ -733,20 +825,19 @@ class AtlasWorkspaceTools(_BaseWorkspaceTools):
                 and all(s.get("path") == rel_posix for s in scoped)
             ):
                 matched_ids = {s.get("id") for s in matches}
-                payload["other_in_file"] = [
-                    s for s in scoped if s.get("id") not in matched_ids
-                ]
+                siblings = [s for s in scoped if s.get("id") not in matched_ids]
+                payload["other_in_file"] = siblings
             return payload
 
         if not query.strip():
             raise ValueError("Provide a non-empty `query` or a `path` filter.")
 
-        if "|" not in query:
+        if mode == "prefix":
             direct = self._call_mcp_tool("search_signatures", {"query": query, "mode": mode})
-            if direct.get("count", 0) > 0 or mode != "substring":
-                if self._scope and isinstance(direct.get("matches"), list):
-                    direct = dict(direct, matches=self._prioritize_scope(direct["matches"]))
-                return direct
+            if self._scope and isinstance(direct.get("matches"), list):
+                scoped_matches = self._filter_or_prioritize_scope(direct["matches"])
+                direct = dict(direct, count=len(scoped_matches), matches=scoped_matches)
+            return direct
 
         all_syms = self._all_symbols()
         stripped = query.strip().replace("\\", "/")
@@ -758,7 +849,9 @@ class AtlasWorkspaceTools(_BaseWorkspaceTools):
             except ToolSecurityError:
                 rel_posix = ""
             if rel_posix and rel_posix != ".":
-                path_matches = self._filter_symbols_by_path(all_syms, rel_posix)
+                path_matches = self._attach_calls(
+                    self._filter_symbols_by_path(all_syms, rel_posix), max_symbols=3
+                )
                 if path_matches:
                     return {
                         "query": query,
@@ -768,7 +861,17 @@ class AtlasWorkspaceTools(_BaseWorkspaceTools):
                         "matches": path_matches,
                     }
 
-        smart_matches = self._prioritize_scope(self._match_symbols(all_syms, query, mode))
+        matched_all = self._filter_or_prioritize_scope(self._match_symbols(all_syms, query, mode))
+        # Prefer production source files over scripts/tests when matching broad keywords.
+        def _prod_rank(sym: dict[str, Any]) -> int:
+            p = str(sym.get("path", "")).lower()
+            if "/scripts/" in p or p.startswith("scripts/") or "/test" in p or Path(p).name.startswith("test_"):
+                return 1
+            return 0
+
+        if len(matched_all) > 1:
+            matched_all = sorted(matched_all, key=_prod_rank)
+        smart_matches = self._attach_calls(matched_all, max_symbols=3)
         return {
             "query": query,
             "mode": mode,
@@ -800,6 +903,28 @@ class AtlasWorkspaceTools(_BaseWorkspaceTools):
             h_end = headings[i + 1][1] - 1 if i + 1 < len(headings) else total_lines
             section_ranges[heading] = f"{h_start}-{h_end}"
 
+        if self._scope and not (section and section.strip()) and start_line == 1 and end_line is None:
+            scope_prefix = self._scope.rstrip("/") + "/"
+            scoped_rows = [
+                ln
+                for ln in lines
+                if (ln.startswith(f"| `{self._scope}`") or ln.startswith(f"| `{scope_prefix}"))
+            ]
+            if scoped_rows:
+                content_lines = [
+                    f"Scoped CODEMAP ({self._scope}) — {len(scoped_rows)} files:",
+                    "| Path | Lang | Lines | Symbols | Opaque |",
+                    *scoped_rows,
+                ]
+                return {
+                    "path": rel_posix,
+                    "start_line": 1,
+                    "end_line": len(content_lines),
+                    "total_lines": total_lines,
+                    "sections": section_ranges,
+                    "content": "\n".join(content_lines),
+                }
+
         eff_start = start_line
         eff_end = end_line
         if section and section.strip():
@@ -826,11 +951,20 @@ class AtlasWorkspaceTools(_BaseWorkspaceTools):
             result["sections"] = section_ranges
         return result
 
-    def read_file(self, path: str, start_line: int = 1, end_line: int = 200) -> dict[str, Any]:
+    def read_file(
+        self,
+        path: str,
+        start_line: int = 1,
+        end_line: int = 200,
+        line_start: int | None = None,
+        line_end: int | None = None,
+    ) -> dict[str, Any]:
         """Read a line slice from a repository file while blocking `.atlas/` and escapes."""
 
+        eff_start = line_start if (line_start is not None and start_line == 1) else start_line
+        eff_end = line_end if (line_end is not None and end_line == 200) else end_line
         target, rel_posix = _validate_relative_path(self.repo_root, path, forbidden_roots=(".atlas",))
-        return _read_lines_slice(target, rel_posix, start_line=start_line, end_line=end_line)
+        return _read_lines_slice(target, rel_posix, start_line=eff_start, end_line=eff_end)
 
 
 class GrepWorkspaceTools(_BaseWorkspaceTools):
