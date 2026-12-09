@@ -7,7 +7,8 @@ import json
 import subprocess
 import sys
 import time
-from collections.abc import Mapping, Sequence
+import uuid
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
@@ -91,6 +92,14 @@ def _open_workspace_tools(
     raise ValueError(f"Unsupported eval mode: {mode!r}")
 
 
+def _compact_decorator(raw: Any) -> str:
+    text = " ".join(str(raw).split())
+    limit = 96 if text.startswith(("@router.", "@app.")) else 72
+    if len(text) > limit:
+        text = text[: limit - 3] + "..."
+    return text
+
+
 def _slim_symbol(sym: Any) -> Any:
     if not isinstance(sym, dict):
         return sym
@@ -100,6 +109,14 @@ def _slim_symbol(sym: Any) -> Any:
             if key == "end_line" and sym.get("end_line") == sym.get("line"):
                 continue
             slim[key] = sym[key]
+    decs = sym.get("decorators")
+    if isinstance(decs, (list, tuple)) and decs:
+        compact_decs = [_compact_decorator(d) for d in decs[:2] if str(d).strip()]
+        if compact_decs:
+            slim["decorators"] = compact_decs
+    calls = sym.get("calls")
+    if isinstance(calls, (list, tuple)) and calls:
+        slim["calls"] = [str(c) for c in calls if str(c).strip()]
     return slim
 
 
@@ -217,7 +234,9 @@ def _compact_tool_result(
             compacted.pop("symbol", None)
             compacted.pop("query", None)
             compacted.pop("found", None)
-        if len(result["nodes"]) > 25:
+        if tool_name in ("get_callers", "get_callees"):
+            compacted["truncated"] = len(result["nodes"]) > 25
+        elif len(result["nodes"]) > 25:
             compacted["truncated"] = True
     if isinstance(compacted.get("edges"), list) and tool_name in ("get_callers", "get_callees"):
         kept_ids = {
@@ -364,8 +383,15 @@ def _compact_tool_result(
     return out
 
 
-def _fmt_sym_line(sym: dict[str, Any], *, prefix_depth: bool = False) -> str:
+def _fmt_sym_line(
+    sym: dict[str, Any],
+    *,
+    prefix_depth: bool = False,
+    strip_prefix: str | None = None,
+) -> str:
     sid = str(sym.get("id", ""))
+    if strip_prefix and sid.startswith(strip_prefix):
+        sid = "#" + sid[len(strip_prefix) :]
     line = sym.get("line")
     end_line = sym.get("end_line")
     if isinstance(line, int) and isinstance(end_line, int) and end_line > line:
@@ -375,10 +401,19 @@ def _fmt_sym_line(sym: dict[str, Any], *, prefix_depth: bool = False) -> str:
     else:
         loc = ""
     sig = str(sym.get("signature", ""))
+    sig_ref = sym.get("sig_ref")
+    decs = sym.get("decorators")
+    dec_prefix = f"{' '.join(str(d) for d in decs)} " if isinstance(decs, list) and decs else ""
+    calls = sym.get("calls")
+    calls_suffix = f" [calls: {', '.join(str(c) for c in calls)}]" if isinstance(calls, list) and calls else ""
     depth_tag = f"[d{sym['depth']}] " if prefix_depth and "depth" in sym else ""
     parts = [p for p in (f"{depth_tag}{sid}", loc) if p]
     head = " ".join(parts)
-    return f"{head} | {sig}" if sig else head
+    if sig:
+        return f"{head} | {dec_prefix}{sig}{calls_suffix}"
+    if sig_ref:
+        return f"{head} | {dec_prefix}(sig {sig_ref}){calls_suffix}"
+    return f"{head}{calls_suffix}"
 
 
 def _short_symbol_labels(nodes: list[dict[str, Any]]) -> dict[str, str]:
@@ -436,12 +471,24 @@ def _format_atlas_tool_for_llm(
         path = compacted.get("path")
         count = compacted.get("count", len(matches))
         trunc = " truncated" if compacted.get("truncated") else ""
-        header = f"path: {path} ({count}{trunc})" if path else f"matches: {count}{trunc}"
-        lines = [header, *(_fmt_sym_line(m) for m in matches if isinstance(m, dict))]
         other = compacted.get("other_in_file")
-        if isinstance(other, list) and other:
+        other_list = [s for s in other if isinstance(s, dict)] if isinstance(other, list) else []
+        dict_matches = [m for m in matches if isinstance(m, dict)]
+        single_file_prefix: str | None = None
+        if isinstance(path, str) and path and (len(dict_matches) + len(other_list)) >= 4:
+            candidate_prefix = f"symbol:{path}#"
+            if all(str(m.get("id", "")).startswith(candidate_prefix) for m in dict_matches + other_list):
+                single_file_prefix = candidate_prefix
+        if single_file_prefix:
+            header = f"path: {path} ({count}{trunc}) [id_prefix={single_file_prefix}]"
+        else:
+            header = f"path: {path} ({count}{trunc})" if path else f"matches: {count}{trunc}"
+        lines = [header, *(_fmt_sym_line(m, strip_prefix=single_file_prefix) for m in dict_matches)]
+        if other_list:
             lines.append("other_in_file:")
-            lines.extend(_fmt_sym_line(s) for s in other if isinstance(s, dict))
+            lines.extend(_fmt_sym_line(s, strip_prefix=single_file_prefix) for s in other_list)
+        if isinstance(path, str) and path and not compacted.get("truncated"):
+            lines.append("[complete file symbols; signatures are exact]")
         return _trim_lines_to_budget(lines, max_chars)
 
     if tool_name == "resolve_symbol":
@@ -476,6 +523,8 @@ def _format_atlas_tool_for_llm(
             if isinstance(edge_list, list) and edge_list:
                 labels = _short_symbol_labels(node_list)
                 out_lines.append("edges:")
+                grouped_edges: dict[str, list[str]] = {}
+                edge_order: list[str] = []
                 for e in edge_list:
                     if not isinstance(e, str):
                         out_lines.append(str(e))
@@ -483,9 +532,18 @@ def _format_atlas_tool_for_llm(
                     if " -> " in e and " :" in e:
                         src, rest = e.split(" -> ", 1)
                         dst, locs = rest.rsplit(" :", 1)
-                        out_lines.append(f"{labels.get(src, src)} -> {labels.get(dst, dst)} :{locs}")
+                        s_lbl = labels.get(src, src)
+                        d_lbl = labels.get(dst, dst)
+                        if s_lbl not in grouped_edges:
+                            grouped_edges[s_lbl] = []
+                            edge_order.append(s_lbl)
+                        grouped_edges[s_lbl].append(f"{d_lbl}:{locs}")
                     else:
                         out_lines.append(e)
+                for s_lbl in edge_order:
+                    out_lines.append(f"{s_lbl} -> {', '.join(grouped_edges[s_lbl])}")
+            if not compacted.get("truncated"):
+                out_lines.append(f"[complete {direction} up to d={depth}; signatures are exact]")
             return "\n".join(out_lines)
 
         dict_nodes = [dict(n) for n in nodes if isinstance(n, dict)]
@@ -520,20 +578,24 @@ def _format_atlas_tool_for_llm(
             meta.append("truncated")
         lines = [f"entries ({', '.join(meta)}):"]
         for kind, items in groups.items():
-            if not isinstance(items, list):
+            if not isinstance(items, list) or not items:
                 continue
+            lines.append(f"[{kind}]")
             for item in items:
                 if not isinstance(item, dict):
                     continue
-                name = item.get("name", "")
+                name = str(item.get("name", ""))
                 target = item.get("target")
                 line_no = item.get("line")
                 loc = f"L{line_no}" if isinstance(line_no, int) else ""
                 if isinstance(target, str):
-                    lines.append(f"[{kind}] {name} -> {target}" + (f" ({loc})" if loc else ""))
+                    if target.endswith(f"#{name}"):
+                        lines.append(f"{target}" + (f" {loc}" if loc else ""))
+                    else:
+                        lines.append(f"{name} -> {target}" + (f" {loc}" if loc else ""))
                 else:
                     path = item.get("path", "")
-                    lines.append(f"[{kind}] {name} @ {path}" + (f":{loc}" if loc else ""))
+                    lines.append(f"{name} @ {path}" + (f":{loc}" if loc else ""))
         return _trim_lines_to_budget(lines, max_chars)
 
     if tool_name in ("read_file", "read_codemap") and isinstance(compacted.get("content"), str):
@@ -546,10 +608,98 @@ def _format_atlas_tool_for_llm(
         sections = compacted.get("sections")
         if isinstance(sections, dict) and sections:
             lines.append("sections: " + ", ".join(f"{k}:{v}" for k, v in sections.items()))
-        lines.append(compacted["content"])
+        lines.extend(compacted["content"].splitlines())
         return _trim_lines_to_budget(lines, max_chars)
 
     return json.dumps(compacted, separators=(",", ":"), ensure_ascii=False)
+
+
+def _dedup_symbol_signatures(
+    result: dict[str, Any],
+    seen_symbol_sigs: dict[str, tuple[int, str]],
+) -> None:
+    """Replace signatures already delivered in earlier steps with compact `@step` references."""
+
+    def _visit(sym: Any) -> None:
+        if not isinstance(sym, dict):
+            return
+        sid = sym.get("id")
+        sig = sym.get("signature")
+        if isinstance(sid, str) and isinstance(sig, str) and sig:
+            prev = seen_symbol_sigs.get(sid)
+            if prev is not None and prev[1] == sig:
+                sym.pop("signature", None)
+                sym["sig_ref"] = f"@{prev[0]}"
+
+    _visit(result.get("symbol"))
+    for key in ("matches", "other_in_file", "nodes", "file_symbols", "candidates"):
+        items = result.get(key)
+        if isinstance(items, list):
+            for item in items:
+                _visit(item)
+
+
+def _record_delivered_signatures(
+    result: dict[str, Any],
+    serialized_tool: str,
+    seen_symbol_sigs: dict[str, tuple[int, str]],
+    step: int,
+) -> None:
+    def _record(sym: Any) -> None:
+        if not isinstance(sym, dict):
+            return
+        sid = sym.get("id")
+        sig = sym.get("signature")
+        if not isinstance(sid, str) or not isinstance(sig, str) or not sig or sid in seen_symbol_sigs:
+            return
+        if sig in serialized_tool and (sid in serialized_tool or f"#{sid.split('#', 1)[-1]}" in serialized_tool):
+            seen_symbol_sigs[sid] = (step, sig)
+
+    _record(result.get("symbol"))
+    for key in ("matches", "other_in_file", "nodes", "file_symbols", "candidates"):
+        items = result.get(key)
+        if isinstance(items, list):
+            for item in items:
+                _record(item)
+
+
+def _validate_live_answer_json(raw_text: str) -> tuple[dict[str, Any] | None, str | None]:
+    """Validate final navigation JSON strictly against the 5-field output schema."""
+
+    try:
+        parsed = extract_answer_json(raw_text)
+    except ValueError as exc:
+        return None, str(exc)
+
+    required_fields: tuple[tuple[str, type], ...] = (
+        ("symbols", list),
+        ("call_chain", list),
+        ("signatures", dict),
+        ("files", list),
+        ("explanation", str),
+    )
+    missing = [key for key, _ in required_fields if key not in parsed]
+    if missing:
+        return None, f"Missing required JSON fields: {', '.join(missing)}"
+
+    bad_types = [
+        f"{key} (expected {expected_type.__name__})"
+        for key, expected_type in required_fields
+        if not isinstance(parsed.get(key), expected_type)
+    ]
+    if bad_types:
+        return None, f"Invalid JSON field types: {', '.join(bad_types)}"
+
+    for key in ("symbols", "call_chain", "files"):
+        if any(not isinstance(item, str) for item in parsed[key]):
+            return None, f"JSON field `{key}` must contain only strings."
+    if any(
+        not isinstance(k, str) or not isinstance(v, str)
+        for k, v in parsed["signatures"].items()
+    ):
+        return None, "JSON field `signatures` must map symbol IDs to signature strings."
+
+    return parsed, None
 
 
 def _run_agent_loop(
@@ -568,19 +718,36 @@ def _run_agent_loop(
 ) -> dict[str, Any]:
     """Execute one bounded tool-calling loop in `mode` and return usage and raw answer."""
 
+    run_id = uuid.uuid4().hex[:12]
+    active_client = (
+        model_client.fresh_instance()
+        if hasattr(model_client, "fresh_instance")
+        else model_client
+    )
     messages: list[dict[str, Any]] = [{"role": "user", "content": user_prompt}]
     recorded_calls: list[dict[str, Any]] = []
     step_usage: list[dict[str, Any]] = []
     seen_calls: dict[tuple[str, str], int] = {}
     covered_sig_paths: dict[str, int] = {}
     read_ranges: dict[str, list[tuple[int, int, int]]] = {}
+    seen_symbol_sigs: dict[str, tuple[int, str]] = {}
+    seen_edges: set[str] = set()
     steps = 0
+    api_requests = 0
     input_tokens = 0
     output_tokens = 0
     reasoning_tokens = 0
     cached_tokens = 0
+    total_tokens = 0
+    tool_input_tokens = 0
+    has_provider_tool_input_tokens = False
+    tool_call_args_chars = 0
+    tool_result_chars = 0
+    usage_sources: set[str] = set()
     raw_answer = ""
     error: str | None = None
+    recovery_attempts = 0
+    max_recovery_attempts = 2
     t_start = time.perf_counter()
 
     with _open_workspace_tools(
@@ -597,7 +764,8 @@ def _run_agent_loop(
                         "role": "user",
                         "content": (
                             f"Final step ({step}/{max_steps}): tools disabled. "
-                            "Return ONLY the final JSON answer now."
+                            "Return ONLY a valid JSON object with keys `symbols` (array), `call_chain` (array, [] if none), "
+                            "`signatures` (object, {} if none), `files` (array), and `explanation` (string)."
                         ),
                     },
                 ]
@@ -609,7 +777,7 @@ def _run_agent_loop(
                 json.dumps(step_messages, separators=(",", ":"), ensure_ascii=False)
             ) + (len(json.dumps(step_tools, separators=(",", ":"), ensure_ascii=False)) if step_tools else 0)
 
-            response = model_client.generate(
+            response = active_client.generate(
                 system_prompt=system_prompt,
                 messages=step_messages,
                 tools=step_tools,
@@ -620,10 +788,23 @@ def _run_agent_loop(
             out_tok = int(response.output_tokens)
             r_tok = int(getattr(response, "reasoning_tokens", 0) or 0)
             c_tok = int(getattr(response, "cached_tokens", 0) or 0)
+            req_count = int(getattr(response, "api_requests", 1) or 1)
+            tool_in_tok = int(getattr(response, "tool_input_tokens", 0) or 0)
+            resp_total = getattr(response, "total_tokens", None)
+            step_total = int(resp_total) if resp_total is not None else (in_tok + out_tok)
+            step_source = str(getattr(response, "usage_source", "actual") or "actual")
+
             input_tokens += in_tok
             output_tokens += out_tok
             reasoning_tokens += r_tok
             cached_tokens += c_tok
+            total_tokens += step_total
+            api_requests += req_count
+            if tool_in_tok > 0:
+                has_provider_tool_input_tokens = True
+                tool_input_tokens += tool_in_tok
+            usage_sources.add(step_source)
+
             step_usage.append(
                 {
                     "step": step,
@@ -631,13 +812,56 @@ def _run_agent_loop(
                     "output_tokens": out_tok,
                     "reasoning_tokens": r_tok,
                     "cached_tokens": c_tok,
+                    "total_tokens": step_total,
+                    "api_requests": req_count,
+                    "tool_input_tokens": tool_in_tok if tool_in_tok > 0 else None,
+                    "usage_source": step_source,
                     "request_chars": req_chars,
                 }
             )
 
             if not response.tool_calls:
+                if not live_scoped:
+                    raw_answer = response.text
+                    break
+                parsed_answer, val_err = _validate_live_answer_json(response.text)
+                if parsed_answer is not None:
+                    raw_answer = response.text
+                    break
+                stop_reason = str(getattr(response, "stop_reason", "") or "").lower()
+                if step < max_steps and recovery_attempts < max_recovery_attempts:
+                    recovery_attempts += 1
+                    if response.text.strip():
+                        messages.append({"role": "assistant", "content": response.text})
+                    if is_final_synthesis or step == max_steps - 1:
+                        recovery_msg = (
+                            f"Your previous response was incomplete or failed JSON validation ({val_err}). "
+                            "Do NOT output intermediate reasoning. Using ONLY the tool results already retrieved, "
+                            "return ONLY a valid JSON object with keys `symbols`, `call_chain`, `signatures`, `files`, and `explanation`. "
+                            "Report any unlocated symbol as unresolved in `explanation` and NEVER invent signatures."
+                        )
+                    else:
+                        recovery_msg = (
+                            f"Your previous response returned intermediate or invalid output instead of completing lookups and emitting valid JSON ({val_err}). "
+                            "If any requested symbol or signature is still missing, invoke the repository search/read tools now. "
+                            "If a symbol does not exist in the repository, report it as unresolved in `explanation` without inventing its signature. "
+                            "Only when finished, return ONLY a valid JSON object with keys `symbols`, `call_chain`, `signatures`, `files`, and `explanation`."
+                        )
+                    messages.append({"role": "user", "content": recovery_msg})
+                    continue
                 raw_answer = response.text
+                trunc_note = (
+                    " (generation truncated at max_tokens)"
+                    if stop_reason in ("length", "max_tokens")
+                    else ""
+                )
+                error = f"Incomplete or schema-invalid final response{trunc_note}: {val_err}"
                 break
+
+            tool_call_args_chars += sum(
+                len(json.dumps(tc.arguments or {}, separators=(",", ":"), ensure_ascii=False))
+                for tc in response.tool_calls
+            )
 
             assistant_text = "" if (live_scoped and mode == "atlas") else response.text
             messages.append(
@@ -672,14 +896,26 @@ def _run_agent_loop(
                     else None
                 )
                 covered_read_step: int | None = None
+                effective_args = args
                 if live_scoped and mode == "atlas" and tc.name == "read_file" and norm_path:
-                    req_s = args.get("start_line", 1)
-                    req_e = args.get("end_line", 200)
-                    if isinstance(req_s, int) and isinstance(req_e, int):
+                    raw_s = args.get("start_line")
+                    raw_e = args.get("end_line")
+                    req_s = raw_s if isinstance(raw_s, int) else (args.get("line_start") if isinstance(args.get("line_start"), int) else 1)
+                    req_e = raw_e if isinstance(raw_e, int) else (args.get("line_end") if isinstance(args.get("line_end"), int) else 200)
+                    if isinstance(req_s, int) and isinstance(req_e, int) and req_s <= req_e:
+                        orig_s, orig_e = req_s, req_e
                         for s0, e0, st0 in read_ranges.get(norm_path, ()):
                             if s0 <= req_s and req_e <= e0:
                                 covered_read_step = st0
                                 break
+                            if s0 <= req_s <= e0 < req_e:
+                                req_s = e0 + 1
+                            elif req_s < s0 <= req_e <= e0:
+                                req_e = s0 - 1
+                        if covered_read_step is None and (req_s != orig_s or req_e != orig_e):
+                            effective_args = {**args, "start_line": req_s, "end_line": req_e}
+                            effective_args.pop("line_start", None)
+                            effective_args.pop("line_end", None)
 
                 if live_scoped and cache_key in seen_calls:
                     prev_step = seen_calls[cache_key]
@@ -695,12 +931,12 @@ def _run_agent_loop(
                         "note": f"Requested lines of {norm_path} already read at step {covered_read_step}.",
                     }
                 else:
-                    result = workspace.call_tool(tc.name, args)
+                    result = workspace.call_tool(tc.name, effective_args)
                     if live_scoped and isinstance(result, dict):
                         atlas_cap = (
-                            2400
+                            3200
                             if (mode == "atlas" and tc.name == "read_file")
-                            else 3000
+                            else 2400
                             if (mode == "atlas" and tc.name == "read_codemap")
                             else 12000
                             if (mode == "atlas" and tc.name in ("get_callers", "get_callees"))
@@ -709,15 +945,19 @@ def _run_agent_loop(
                             else 3500
                         )
                         result = _compact_tool_result(
-                            result, tool_name=tc.name, arguments=args, max_chars=atlas_cap
+                            result, tool_name=tc.name, arguments=effective_args, max_chars=atlas_cap
                         )
                         if (
                             mode == "atlas"
                             and tc.name == "search_signatures"
                             and norm_path
-                            and not str(args.get("query", "")).strip()
                             and not result.get("truncated")
                             and result.get("count", 0) > 0
+                            and (
+                                not str(args.get("query", "")).strip()
+                                or isinstance(result.get("other_in_file"), list)
+                                or isinstance(result.get("note"), str)
+                            )
                         ):
                             covered_sig_paths[norm_path] = step
                         if (
@@ -734,8 +974,13 @@ def _run_agent_loop(
                     seen_calls[cache_key] = step
 
                 if live_scoped and mode == "atlas" and isinstance(result, dict):
+                    _dedup_symbol_signatures(result, seen_symbol_sigs)
+                    if tc.name in ("get_callers", "get_callees") and isinstance(result.get("edges"), list):
+                        new_edges = [e for e in result["edges"] if isinstance(e, str) and e not in seen_edges]
+                        seen_edges.update(new_edges)
+                        result["edges"] = new_edges
                     wire_cap = (
-                        2000
+                        3200
                         if tc.name == "read_file"
                         else 2400
                         if tc.name == "read_codemap"
@@ -744,8 +989,10 @@ def _run_agent_loop(
                     serialized_tool = _format_atlas_tool_for_llm(
                         result, tool_name=tc.name, max_chars=wire_cap
                     )
+                    _record_delivered_signatures(result, serialized_tool, seen_symbol_sigs, step)
                 else:
                     serialized_tool = json.dumps(result, ensure_ascii=False)
+                tool_result_chars += len(serialized_tool)
                 recorded_calls.append(
                     {
                         "step": step,
@@ -769,13 +1016,28 @@ def _run_agent_loop(
             error = f"Exceeded max_steps ({max_steps}) without a final answer."
 
     duration_ms = round((time.perf_counter() - t_start) * 1000)
+    if not usage_sources:
+        overall_usage_source = "actual"
+    elif len(usage_sources) == 1:
+        overall_usage_source = next(iter(usage_sources))
+    else:
+        overall_usage_source = "mixed"
     return {
+        "run_id": run_id,
+        "isolated_context": True,
         "steps": steps,
+        "api_requests": api_requests,
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
-        "total_tokens": input_tokens + output_tokens,
+        "total_tokens": total_tokens,
         "reasoning_tokens": reasoning_tokens,
         "cached_tokens": cached_tokens,
+        "tool_calls_count": len(recorded_calls),
+        "tool_input_tokens": tool_input_tokens if has_provider_tool_input_tokens else None,
+        "tool_output_tokens": None,
+        "tool_call_args_chars": tool_call_args_chars,
+        "tool_result_chars": tool_result_chars,
+        "usage_source": overall_usage_source,
         "step_usage": step_usage,
         "duration_ms": duration_ms,
         "tool_calls": recorded_calls,
@@ -827,14 +1089,48 @@ def run_task(
         "accuracy": score["accuracy"],
         "passed": score["passed"],
         "steps": run["steps"],
+        "api_requests": run["api_requests"],
         "input_tokens": run["input_tokens"],
         "output_tokens": run["output_tokens"],
+        "reasoning_tokens": run["reasoning_tokens"],
+        "cached_tokens": run["cached_tokens"],
         "total_tokens": run["total_tokens"],
+        "usage_source": run["usage_source"],
+        "isolated_context": run["isolated_context"],
         "tool_calls": run["tool_calls"],
         "raw_answer": run["raw_answer"],
         "score": score,
         "error": run["error"],
     }
+
+
+def _read_repo_snapshot_metadata(repo_dir: Path) -> tuple[str | None, str | None]:
+    source_sha: str | None = None
+    graph_hash: str | None = None
+    graph_path = repo_dir / ".atlas" / "graph.json"
+    if graph_path.is_file():
+        try:
+            graph_data = json.loads(graph_path.read_text(encoding="utf-8"))
+            if isinstance(graph_data, dict):
+                raw_sha = graph_data.get("source_sha")
+                raw_hash = graph_data.get("graph_hash")
+                if isinstance(raw_sha, str) and raw_sha:
+                    source_sha = raw_sha
+                if isinstance(raw_hash, str) and raw_hash:
+                    graph_hash = raw_hash
+        except (OSError, json.JSONDecodeError):
+            pass
+    if source_sha is None:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            source_sha = proc.stdout.strip()
+    return source_sha, graph_hash
 
 
 def run_live_comparison(
@@ -846,6 +1142,7 @@ def run_live_comparison(
     modes: Sequence[str] = ("atlas",),
     max_steps: int | None = None,
     scope: str | None = None,
+    model_client_factory: Callable[[], ModelClient] | None = None,
 ) -> dict[str, Any]:
     """Run a scoped Atlas / grep-only live run on `repo_dir` without touching frozen tasks."""
 
@@ -858,53 +1155,71 @@ def run_live_comparison(
         if m not in ("atlas", "grep_only"):
             raise ValueError(f"Unsupported eval mode: {m!r}")
 
+    source_sha, graph_hash = _read_repo_snapshot_metadata(resolved_repo)
     scope_line = f"Scope: {scope.strip()}\n" if scope and scope.strip() else ""
+    shared_user_prompt = (
+        f"Repository: {resolved_repo.name}\n"
+        f"{scope_line}"
+        f"Question:\n{question.strip()}\n\n"
+        "Return ONLY a JSON object with keys `symbols`, `call_chain`, `signatures`, `files`, and `explanation`."
+    )
     mode_results: dict[str, dict[str, Any]] = {}
     for mode in selected_modes:
+        mode_client = (
+            model_client_factory()
+            if model_client_factory is not None
+            else (
+                model_client.fresh_instance()
+                if hasattr(model_client, "fresh_instance")
+                else model_client
+            )
+        )
         if mode == "atlas":
             system_prompt = (
-                f"Navigate {resolved_repo.name} using Atlas graph tools first (never `.atlas/`), "
+                f"Navigate {resolved_repo.name} with Atlas graph tools first (never `.atlas/`), "
                 f"at most {effective_max_steps} steps. "
-                "File known: call `search_signatures(path=...)` once without `query`. "
-                "Skip `read_file` unless body logic is needed (use narrow ranges). "
-                "Stop once answered and output ONLY JSON: "
-                "`symbols`, `call_chain`, `signatures`, `files`, `explanation` "
-                "(canonical `symbol:<path>#<Name>` IDs, POSIX paths)."
+                "Phase 1 (Tool Execution): While gathering evidence, invoke tools cleanly via tool calls—do NOT emit intermediate reasoning or partial JSON before lookups finish. "
+                "When Scope is given or a keyword is clear, skip `read_codemap` and start with `search_signatures(query=...)` or `list_entries`. "
+                "Call-chain/trace/helpers question naming a function: call `get_callees(symbol='path#name' or 'name', depth=2)` or `get_callers` FIRST—its nodes already include exact signatures. "
+                "Signature/function/route discovery in a file: call `search_signatures(path=...)` once without `query`. "
+                "How-does-X-work / behavior questions: use 1-2 `search_signatures`/`get_callees` calls to locate exact files/line ranges, then `read_file` directly—do NOT call `get_callers`/`get_callees` on multiple functions in the same file. "
+                "Batch symbols with `|`; keep calls focused (1-4 per step); NEVER call `read_file` just to verify signatures or call chains; stop immediately once answered. "
+                "If a requested symbol cannot be found after searching, report it as unresolved rather than inventing its signature. "
+                "Phase 2 (Final Output): Only once lookups are complete, return ONLY a plain-text JSON object (never call a tool named JSON) with keys "
+                "`symbols`, `call_chain`, `signatures`, `files`, `explanation`; "
+                "every entry in `symbols`, `call_chain`, and `signatures` keys MUST use `symbol:<path>#<Name>`."
             )
-            user_prompt = f"{scope_line}Question: {question.strip()}"
         else:
             system_prompt = (
                 f"Navigate {resolved_repo.name} using `list_files`, `grep_search`, and `read_file`. "
                 f"Never read `.atlas/` or `CODEMAP.md`. You have at most {effective_max_steps} steps. "
-                "Stop searching as soon as you have the evidence and return ONLY a JSON object "
+                "Phase 1 (Tool Execution): While searching for missing symbols or files, invoke tools via tool calls—do NOT emit intermediate reasoning or partial JSON before lookups finish. "
+                "If a requested symbol does not exist after searching, report it as unresolved rather than inventing its signature. "
+                "Phase 2 (Final Output): Stop searching as soon as you have the evidence and return ONLY a single valid JSON object "
                 "with keys `symbols`, `call_chain`, `signatures`, `files`, `explanation` "
                 "using canonical `symbol:<path>#<Name>` IDs and repo-relative POSIX paths."
-            )
-            user_prompt = (
-                f"Repository: {resolved_repo.name}\n"
-                f"{scope_line}\n"
-                f"Question:\n{question.strip()}\n\n"
-                "Return ONLY JSON with keys `symbols`, `call_chain`, `signatures`, `files`, and `explanation`."
             )
         run = _run_agent_loop(
             mode=mode,
             repo_dir=resolved_repo,
-            model_client=model_client,
+            model_client=mode_client,
             system_prompt=system_prompt,
-            user_prompt=user_prompt,
+            user_prompt=shared_user_prompt,
             max_steps=effective_max_steps,
             temperature=temperature,
-            max_tokens=2048,
+            max_tokens=4096,
             live_scoped=True,
             scope=scope,
         )
 
         parsed: dict[str, Any] | None = None
         parse_error: str | None = None
-        try:
-            parsed = extract_answer_json(run["raw_answer"])
-        except ValueError as exc:
-            parse_error = str(exc)
+        if run["raw_answer"].strip():
+            parsed, parse_error = _validate_live_answer_json(run["raw_answer"])
+        elif run["error"]:
+            parse_error = run["error"]
+        else:
+            parse_error = "Model returned an empty response."
 
         mode_results[mode] = {
             "mode": mode,
@@ -913,23 +1228,42 @@ def run_live_comparison(
             "parse_error": parse_error,
         }
 
-    deltas: dict[str, int] | None = None
+    deltas: dict[str, Any] | None = None
     if "atlas" in mode_results and "grep_only" in mode_results:
         atlas_res = mode_results["atlas"]
         grep_res = mode_results["grep_only"]
+        grep_total = grep_res["total_tokens"]
+        total_diff = atlas_res["total_tokens"] - grep_total
+        pct_diff = round((total_diff / grep_total) * 100, 2) if grep_total > 0 else None
         deltas = {
             "steps": atlas_res["steps"] - grep_res["steps"],
+            "api_requests": atlas_res["api_requests"] - grep_res["api_requests"],
+            "tool_calls": atlas_res["tool_calls_count"] - grep_res["tool_calls_count"],
             "input_tokens": atlas_res["input_tokens"] - grep_res["input_tokens"],
             "output_tokens": atlas_res["output_tokens"] - grep_res["output_tokens"],
-            "total_tokens": atlas_res["total_tokens"] - grep_res["total_tokens"],
+            "reasoning_tokens": atlas_res["reasoning_tokens"] - grep_res["reasoning_tokens"],
+            "cached_tokens": atlas_res["cached_tokens"] - grep_res["cached_tokens"],
+            "total_tokens": total_diff,
+            "total_tokens_pct": pct_diff,
         }
 
+    mode_sources = {res["usage_source"] for res in mode_results.values()}
+    overall_usage_source = (
+        next(iter(mode_sources)) if len(mode_sources) == 1 else ("mixed" if mode_sources else "actual")
+    )
+
     return {
+        "comparison_id": uuid.uuid4().hex[:12],
+        "isolated_context": True,
         "repo_name": resolved_repo.name,
+        "source_sha": source_sha,
+        "graph_hash": graph_hash,
         "provider": getattr(model_client, "provider_name", "custom"),
         "model": getattr(model_client, "model_id", ""),
+        "max_steps": effective_max_steps,
         "question": question.strip(),
         "scope": scope.strip() if scope and scope.strip() else None,
+        "usage_source": overall_usage_source,
         "modes": mode_results,
         "deltas": deltas,
     }
